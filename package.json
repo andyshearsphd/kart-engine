@@ -1,0 +1,9 @@
+{
+  "name": "kart-engine",
+  "version": "0.1.0",
+  "description": "Browser engine for N64 era kart racers",
+  "type": "module",
+  "main": "src/index.js",
+  "license": "UNLICENSED",
+  "private": true
+}
