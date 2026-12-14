@@ -13,6 +13,19 @@ const PATTERNS = {
   wall: [48],
   go: [60],
   finish: [40, 60, 40, 60, 120],
+  roll: [5],
+  get: [14, 30, 14],
+  throw: [12],
+  drop: [18],
+  coin: [6],
+  pad: [26, 20, 40],
+  hit: [60, 40, 60, 40, 90],
+  flat: [120],
+  blocked: [18, 20, 18],
+  honk: [40, 50, 40],
+  golden: [20, 30, 20, 30, 20, 30, 60],
+  cone: [20],
+  nicehit: [12, 30, 12],
 };
 
 export class Haptics {

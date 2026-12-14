@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Added items (`Race` option `items: true`): item boxes, Fruit Jar, Triple Jars, Eviction Notice, Pothole, Soapbox Boost, Triple Boost, Honk, Golden Hippo, boost pads, coins, oil slicks and cones. CPUs use items, gently (`itemAggro`).
+- Hit effects on `Kart`: spin out, flatten, recovery blink, coin loss.
+- `Input` has an item button (touch) and E, F or Ctrl (keyboard). Hold BRAKE with it to throw or drop backward.
+- New sounds and haptics for items.
+
 ## 0.2.1
 
 - Road sounds are about 5x quieter: softer engine, quieter gravel.

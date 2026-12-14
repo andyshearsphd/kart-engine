@@ -310,7 +310,7 @@ export class Sfx {
     if (!this.ctx || !this.soundOn || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     // Don't let repeated events stack into noise.
-    const gap = { bump: 0.18, wall: 0.2 }[name] ?? 0;
+    const gap = { bump: 0.18, wall: 0.2, coin: 0.03, roll: 0.04, cone: 0.1 }[name] ?? 0;
     if (gap && now - (this._last[name] ?? -9) < gap) return;
     this._last[name] = now;
     switch (name) {
@@ -343,6 +343,60 @@ export class Sfx {
       case 'wall':
         this._burst(0.22, 1200, 120, 0.45);
         this._tone(100, 0.25, 'sine', 0.35, 40);
+        break;
+      case 'roll':
+        this._tone(660 + (arg || 0) * 90, 0.05, 'triangle', 0.08);
+        break;
+      case 'get':
+        [784, 988, 1319].forEach((f, i) => this._tone(f, 0.16, 'triangle', 0.13, null, i * 0.07));
+        break;
+      case 'throw':
+        this._burst(0.22, 400, 2600, 0.14, 'bandpass');
+        this._tone(300, 0.15, 'triangle', 0.1, 120);
+        break;
+      case 'drop':
+        this._burst(0.1, 600, 120, 0.2);
+        this._tone(160, 0.14, 'sine', 0.22, 70);
+        break;
+      case 'coin':
+        this._tone(1568, 0.06, 'square', 0.07);
+        this._tone(2093, 0.14, 'square', 0.07, null, 0.05);
+        break;
+      case 'pad':
+        this._burst(0.45, 500, 4200, 0.2, 'bandpass');
+        this._tone(260, 0.4, 'sawtooth', 0.08, 900);
+        break;
+      case 'hit':
+        // A cartoon spin-out: a falling wobble plus a clunk.
+        this._tone(900, 0.7, 'triangle', 0.16, 140);
+        this._tone(700, 0.7, 'sine', 0.1, 90, 0.05);
+        this._burst(0.15, 1500, 200, 0.3);
+        break;
+      case 'flat':
+        this._burst(0.3, 1800, 90, 0.4);
+        this._tone(220, 0.5, 'sawtooth', 0.14, 40);
+        this._tone(1200, 0.2, 'square', 0.06, 200, 0.1);
+        break;
+      case 'blocked':
+        this._burst(0.12, 3000, 800, 0.2, 'bandpass');
+        this._tone(1500, 0.1, 'triangle', 0.14, 600);
+        break;
+      case 'honk':
+        // Two-tone horn, then a short echo.
+        for (const d of [0, 0.24]) {
+          this._tone(311, 0.2, 'sawtooth', 0.16, null, d);
+          this._tone(392, 0.2, 'sawtooth', 0.14, null, d);
+        }
+        break;
+      case 'golden':
+        [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => this._tone(f, 0.18, 'triangle', 0.13, null, i * 0.06));
+        break;
+      case 'cone':
+        this._tone(420, 0.1, 'square', 0.12, 160);
+        this._burst(0.08, 1800, 500, 0.15);
+        break;
+      case 'nicehit':
+        [988, 1319].forEach((f, i) => this._tone(f, 0.12, 'square', 0.1, null, i * 0.07));
         break;
       case 'finish':
         [523, 659, 784, 1047].forEach((f, i) => this._tone(f, 0.22, 'square', 0.14, null, i * 0.11));

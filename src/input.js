@@ -4,14 +4,14 @@ import { clamp } from './util.js';
 
 export class Input {
   constructor({ root = document.body, touch = 'auto' } = {}) {
-    this.state = { steer: 0, gas: false, brake: false, drift: false };
+    this.state = { steer: 0, gas: false, brake: false, drift: false, item: false };
     this.keys = new Set();
     this._kbd();
     const wantTouch = touch === true || (touch === 'auto' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window));
     this.ui = null;
     if (wantTouch) this._buildTouch(root);
     this._touchSteer = 0;
-    this._touch = { gas: false, brake: false, drift: false };
+    this._touch = { gas: false, brake: false, drift: false, item: false };
   }
 
   _kbd() {
@@ -31,9 +31,12 @@ export class Input {
       <div class="t-steer" data-role="steer"><div class="t-ring"><div class="t-knob"></div></div><span class="t-hint">STEER</span></div>
       <div class="t-btn t-brake" data-role="brake">BRAKE</div>
       <div class="t-btn t-drift" data-role="drift">DRIFT</div>
-      <div class="t-btn t-gas" data-role="gas">GAS</div>`;
+      <div class="t-btn t-gas" data-role="gas">GAS</div>
+      <div class="t-btn t-item" data-role="item"><canvas class="t-item-ic" width="96" height="96"></canvas><span class="t-item-n"></span></div>`;
     root.appendChild(wrap);
     this.ui = wrap;
+    this.itemCanvas = wrap.querySelector('.t-item-ic');
+    this.itemCount = wrap.querySelector('.t-item-n');
     const steerEl = wrap.querySelector('.t-steer');
     const ring = wrap.querySelector('.t-ring');
     const knob = wrap.querySelector('.t-knob');
@@ -110,6 +113,7 @@ export class Input {
     s.steer = clamp(steer, -1, 1);
     s.gas = k.has('ArrowUp') || k.has('KeyW') || this._touch.gas;
     s.brake = k.has('ArrowDown') || k.has('KeyS') || this._touch.brake;
+    s.item = k.has('KeyE') || k.has('KeyF') || k.has('ControlLeft') || k.has('ControlRight') || this._touch.item;
     s.drift = k.has('Space') || k.has('ShiftLeft') || k.has('ShiftRight') || this._touch.drift;
     return s;
   }

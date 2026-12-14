@@ -44,6 +44,18 @@ export class Kart {
     this.lat = 0;
     this.offroad = false;
     this.braking = false;
+    // Items
+    this.item = null;
+    this.itemCount = 0;
+    this.itemRollT = 0;
+    this.cpuUseT = 0;
+    this.coins = 0;
+    this.spinT = 0;
+    this.spinAng = 0;
+    this.flatT = 0;
+    this.invulnT = 0;
+    this.goldenT = 0;
+    this.padT = 0;
     this.wallContact = false;
     this.wallHitFlag = 0; // set to a small timer on impact so the game can play a sound
     this.dist = 0;
@@ -100,6 +112,15 @@ export class Kart {
   step(dt, inp, track) {
     const c = this.cls;
     const live = !this.frozen;
+    // Spun out: no control, speed bleeds off, and the kart turns round and round.
+    if (this.spinT > 0) {
+      this.spinT -= dt;
+      this.spinAng += dt * (Math.PI * 4 / 1.1);
+      this.spd *= Math.exp(-2.4 * dt);
+      inp = { steer: 0, gas: false, brake: false, drift: false };
+      if (this.spinT <= 0) this.spinAng = 0;
+    }
+    if (this.flatT > 0) this.flatT -= dt;
     const steerIn = live ? clamp(inp.steer || 0, -1, 1) : 0;
     let gas = live && !!inp.gas;
     const brake = live && !!inp.brake;
@@ -155,8 +176,10 @@ export class Kart {
     }
 
     // Speed.
-    let maxS = c.max * S * this.speedMul;
-    if (this.boostT > 0) maxS = c.max * S * this.speedMul * 1.38 * (this.offroad ? 0.85 : 1);
+    const coinMul = 1 + this.coins * 0.01;
+    let maxS = c.max * S * this.speedMul * coinMul;
+    if (this.flatT > 0) maxS *= 0.45;
+    if (this.boostT > 0) maxS = c.max * S * this.speedMul * coinMul * 1.38 * (this.offroad ? 0.85 : 1);
     else if (this.offroad) maxS *= 0.55;
     const boosting = this.boostT > 0;
     if (this.boostT > 0) this.boostT = Math.max(0, this.boostT - dt);

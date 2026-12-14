@@ -112,13 +112,19 @@ export class KartSprite {
     const dx = kart.x - camPos.x;
     const dz = kart.z - camPos.z;
     const phi = Math.atan2(-dx, -dz);
-    const rel = wrapAngle(kart.psi - phi);
+    const rel = wrapAngle(kart.psi + (kart.spinAng || 0) - phi);
     let f = Math.round(rel / (TAU / a.frames));
     f = ((f % a.frames) + a.frames) % a.frames;
     const col = f % a.cols;
     const row = Math.floor(f / a.cols);
     this.tex.offset.set(col / a.cols, 1 - (row + 1) / a.rows);
-    this.mesh.position.set(kart.x, kart.hopY + this.yOff, kart.z);
+    const flat = kart.flatT > 0 ? 0.42 : 1;
+    this.mesh.scale.set(flat < 1 ? 1.25 : 1, flat, 1);
+    this.mesh.position.set(kart.x, kart.hopY + this.yOff - (1 - flat) * VIEW_HALF * 0.78, kart.z);
+    // Blink while recovering from a hit, gold while the Golden Hippo is active.
+    const blink = kart.invulnT > 0 && !(kart.goldenT > 0) && Math.floor(performance.now() / 70) % 2 === 0;
+    this.mesh.visible = !blink;
+    this.mesh.material.color.set(kart.goldenT > 0 ? 0xffe27a : 0xffffff);
     this.mesh.rotation.y = Math.atan2(camPos.x - kart.x, camPos.z - kart.z);
     this.shadow.position.set(kart.x, 0.12, kart.z);
     const s = 1 - kart.hopY * 0.12;

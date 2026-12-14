@@ -8,3 +8,4 @@ export { Race, STEP } from './race.js';
 export { Sfx } from './audio.js';
 export { Haptics } from './haptics.js';
 export { canvasTexture, clamp, lerp, wrapAngle, makeRng } from './util.js';
+export * from './items.js';

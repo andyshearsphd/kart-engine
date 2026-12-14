@@ -1,0 +1,913 @@
+// Items: item boxes, things to throw and drop, boost pads, coins and road hazards.
+// Everything is drawn from small canvas pictures, so there are no image files.
+//
+// Hold one item at a time. Press the item button to use it. Hold BRAKE while pressing to
+// throw or drop it backward.
+//   jar      Fruit Jar: thrown forward, bounces off the walls, spins out the first kart it hits.
+//   jar3     Triple Jars: three jars orbit you as a shield, then fire one at a time.
+//   notice   Eviction Notice: homes in on the kart ahead and flattens it.
+//   pothole  Pothole: dropped behind you, spins out a kart that drives in.
+//   boost    Soapbox Boost: a short burst of speed.
+//   boost3   Triple Boost: three boosts, one at a time.
+//   honk     Honk: shoves nearby karts and wipes out nearby throws and potholes.
+//   golden   Golden Hippo: unlimited boosts for a few seconds.
+import * as THREE from 'three';
+import { clamp, lerp, wrapAngle, makeRng, canvasTexture } from './util.js';
+
+export const ITEM_LABEL = {
+  jar: 'Fruit Jar',
+  jar3: 'Triple Jars',
+  notice: 'Eviction Notice',
+  pothole: 'Pothole',
+  boost: 'Soapbox Boost',
+  boost3: 'Triple Boost',
+  honk: 'Honk',
+  golden: 'Golden Hippo',
+};
+export const ITEM_NAMES = Object.keys(ITEM_LABEL);
+
+// Odds for first place and last place. Everyone in between gets a blend of the two.
+const ODDS_FIRST = { jar: 28, jar3: 8, notice: 0, pothole: 28, boost: 22, boost3: 0, honk: 14, golden: 0 };
+const ODDS_LAST = { jar: 6, jar3: 10, notice: 24, pothole: 2, boost: 14, boost3: 20, honk: 10, golden: 14 };
+
+// ---------- pictures ----------
+
+/** Draws an item picture into a 2d context, filling a size x size square. */
+export function drawItemIcon(ctx, name, size = 64) {
+  const s = size / 64;
+  ctx.save();
+  ctx.scale(s, s);
+  ctx.clearRect(0, 0, 64, 64);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const outline = '#2b1245';
+  const jar = (cx, cy, k = 1) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(k, k);
+    ctx.fillStyle = '#d9f1ff';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-13, -14, 26, 32, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e63946';
+    ctx.beginPath();
+    ctx.arc(-4, 6, 6.5, 0, 7);
+    ctx.arc(5, 8, 6.5, 0, 7);
+    ctx.arc(0, 0, 6.5, 0, 7);
+    ctx.fill();
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(-11, -22, 22, 9);
+    ctx.strokeRect(-11, -22, 22, 9);
+    ctx.restore();
+  };
+  switch (name) {
+    case 'jar':
+      jar(32, 34, 1.15);
+      break;
+    case 'jar3':
+      jar(18, 40, 0.7);
+      jar(46, 40, 0.7);
+      jar(32, 26, 0.7);
+      break;
+    case 'notice': {
+      ctx.fillStyle = '#fff8e0';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(12, 6, 40, 52, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#b8a98a';
+      for (let y = 30; y < 50; y += 6) ctx.fillRect(18, y, 28, 2.5);
+      ctx.fillStyle = '#d62839';
+      ctx.fillRect(18, 13, 28, 11);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('EVICT', 32, 22);
+      break;
+    }
+    case 'pothole':
+      ctx.fillStyle = '#6b5b4b';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(32, 38, 26, 15, 0, 0, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1c1426';
+      ctx.beginPath();
+      ctx.ellipse(32, 38, 18, 9, 0, 0, 7);
+      ctx.fill();
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillRect(28, 8, 8, 14);
+      ctx.fillRect(28, 25, 8, 6);
+      break;
+    case 'boost':
+    case 'boost3': {
+      const arrow = (cx, cy, k) => {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(k, k);
+        ctx.fillStyle = '#ffd23f';
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -24);
+        ctx.lineTo(20, 2);
+        ctx.lineTo(8, 2);
+        ctx.lineTo(8, 22);
+        ctx.lineTo(-8, 22);
+        ctx.lineTo(-8, 2);
+        ctx.lineTo(-20, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      };
+      if (name === 'boost') {
+        arrow(32, 34, 1.05);
+      } else {
+        arrow(32, 38, 0.6);
+        arrow(32, 28, 0.6);
+        arrow(32, 18, 0.6);
+      }
+      break;
+    }
+    case 'honk':
+      ctx.fillStyle = '#ff9f1c';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(8, 26);
+      ctx.lineTo(24, 26);
+      ctx.lineTo(48, 10);
+      ctx.lineTo(48, 54);
+      ctx.lineTo(24, 38);
+      ctx.lineTo(8, 38);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(50, 32, 8, -1, 1);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(50, 32, 15, -1, 1);
+      ctx.stroke();
+      break;
+    case 'golden':
+      ctx.fillStyle = '#ffd23f';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(32, 34, 24, 0, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(18, 14, 7, 0, 7);
+      ctx.arc(46, 14, 7, 0, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.ellipse(32, 42, 15, 10, 0, 0, 7);
+      ctx.fill();
+      ctx.fillStyle = outline;
+      ctx.beginPath();
+      ctx.arc(24, 30, 3, 0, 7);
+      ctx.arc(40, 30, 3, 0, 7);
+      ctx.arc(27, 42, 2, 0, 7);
+      ctx.arc(37, 42, 2, 0, 7);
+      ctx.fill();
+      break;
+    case 'coin':
+      ctx.fillStyle = '#ffd23f';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(32, 32, 26, 0, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#d99a00';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(32, 32, 17, 0, 7);
+      ctx.stroke();
+      ctx.fillStyle = '#d99a00';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('M', 32, 40);
+      break;
+    default:
+      ctx.fillStyle = '#8e44ad';
+      ctx.fillRect(14, 14, 36, 36);
+  }
+  ctx.restore();
+}
+
+function iconTexture(name, size = 64) {
+  const t = canvasTexture(size, size, (ctx) => drawItemIcon(ctx, name, size), {});
+  return t;
+}
+
+// ---------- the item system ----------
+
+export class ItemSystem {
+  /**
+   * race: the Race that owns this.
+   * opts: { aggro: 0..1 how hard CPUs use items on you (0.55 is gentle), seed }
+   */
+  constructor(race, opts = {}) {
+    this.race = race;
+    this.track = race.track;
+    this.S = race.S;
+    this.aggro = opts.aggro ?? 0.55;
+    this.rng = makeRng(opts.seed ?? 91);
+    this.scene = race.scene;
+    this.t = 0;
+    this.boxes = [];
+    this.pads = [];
+    this.coins = [];
+    this.hazards = [];
+    this.shots = []; // jars and notices in flight
+    this.holes = []; // potholes on the road
+    this.fx = []; // honk rings
+    this.orbitSprites = new Map();
+    this._tex = {};
+    this._mat = {};
+    this._buildWorld(race.track.itemDef || {});
+  }
+
+  _icon(name) {
+    if (!this._tex[name]) this._tex[name] = iconTexture(name);
+    return this._tex[name];
+  }
+
+  _spriteMat(name) {
+    if (!this._mat[name]) {
+      this._mat[name] = new THREE.SpriteMaterial({ map: this._icon(name), transparent: true, alphaTest: 0.35, fog: true, depthWrite: false });
+    }
+    return this._mat[name];
+  }
+
+  _at(f, lat) {
+    const tr = this.track;
+    const i = Math.round(((f % 1) + 1) % 1 * tr.N) % tr.N;
+    return { i, x: tr.px[i] + tr.nx[i] * lat, z: tr.pz[i] + tr.nz[i] * lat, yaw: tr.yawAt(i) };
+  }
+
+  // ---------- world objects ----------
+
+  _buildWorld(def) {
+    const tr = this.track;
+    const hw = tr.halfW;
+    const rng = this.rng;
+    const boxFr = def.boxes ?? [0.1, 0.28, 0.46, 0.64, 0.82];
+    const padFr = def.pads ?? [0.19, 0.37, 0.55, 0.73, 0.9];
+    const coinFr = def.coins ?? [0.15, 0.33, 0.51, 0.69, 0.87];
+    const hazFr = def.hazards ?? [0.24, 0.42, 0.6, 0.78];
+
+    // Item boxes: a row of three across the road.
+    const boxGeo = new THREE.BoxGeometry(1.7, 1.7, 1.7);
+    const boxTex = canvasTexture(64, 64, (ctx) => {
+      const g = ctx.createLinearGradient(0, 0, 64, 64);
+      g.addColorStop(0, '#b66cff');
+      g.addColorStop(1, '#6a2fb0');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 64);
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(3, 3, 58, 58);
+      ctx.fillStyle = '#ffd23f';
+      ctx.font = 'bold 48px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', 32, 36);
+    }, {});
+    const boxMat = new THREE.MeshBasicMaterial({ map: boxTex });
+    for (const f of boxFr) {
+      for (const k of [-1, 0, 1]) {
+        const p = this._at(f, k * hw * 0.5);
+        const mesh = new THREE.Mesh(boxGeo, boxMat);
+        mesh.position.set(p.x, 1.6, p.z);
+        this.scene.add(mesh);
+        this.boxes.push({ x: p.x, z: p.z, mesh, back: 0, phase: rng() * 6 });
+      }
+    }
+
+    // Boost pads.
+    const padTex = canvasTexture(64, 96, (ctx) => {
+      ctx.fillStyle = '#3d1a63';
+      ctx.fillRect(0, 0, 64, 96);
+      ctx.fillStyle = '#ffd23f';
+      for (let k = 0; k < 3; k++) {
+        const y = 12 + k * 28;
+        ctx.beginPath();
+        ctx.moveTo(32, y);
+        ctx.lineTo(54, y + 20);
+        ctx.lineTo(42, y + 20);
+        ctx.lineTo(32, y + 10);
+        ctx.lineTo(22, y + 20);
+        ctx.lineTo(10, y + 20);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 60, 92);
+    }, {});
+    const padGeo = new THREE.PlaneGeometry(6.2, 11);
+    const padMat = new THREE.MeshBasicMaterial({ map: padTex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    padFr.forEach((f, n) => {
+      const lat = (n % 2 ? -1 : 1) * hw * 0.32;
+      const p = this._at(f, lat);
+      const mesh = new THREE.Mesh(padGeo, padMat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.rotation.z = p.yaw;
+      mesh.position.set(p.x, 0.1, p.z);
+      this.scene.add(mesh);
+      this.pads.push({ x: p.x, z: p.z, mesh, r: 4.6 });
+    });
+
+    // Coins: short wavy lines.
+    const coinMat = this._spriteMat('coin');
+    coinFr.forEach((f, n) => {
+      for (let k = 0; k < 6; k++) {
+        const lat = Math.sin(k * 0.7 + n * 1.7) * hw * 0.45;
+        const p = this._at(f + k * 5 / tr.length, lat);
+        const spr = new THREE.Sprite(coinMat);
+        spr.scale.set(1.5, 1.5, 1);
+        spr.position.set(p.x, 1.3, p.z);
+        this.scene.add(spr);
+        this.coins.push({ x: p.x, z: p.z, spr, back: 0, phase: k });
+      }
+    });
+
+    // Hazards: oil slicks and cones.
+    const oilTex = canvasTexture(64, 64, (ctx) => {
+      const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+      g.addColorStop(0, 'rgba(20,10,35,0.95)');
+      g.addColorStop(0.7, 'rgba(40,20,70,0.85)');
+      g.addColorStop(1, 'rgba(60,30,100,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 64);
+      ctx.fillStyle = 'rgba(120,200,255,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(24, 24, 9, 4, -0.6, 0, 7);
+      ctx.fill();
+    }, {});
+    const oilMat = new THREE.MeshBasicMaterial({ map: oilTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    const oilGeo = new THREE.PlaneGeometry(5.2, 5.2);
+    const coneTex = canvasTexture(32, 64, (ctx) => {
+      ctx.fillStyle = '#ff7a1a';
+      ctx.fillRect(0, 0, 32, 64);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 20, 32, 9);
+      ctx.fillRect(0, 40, 32, 9);
+    }, {});
+    const coneGeo = new THREE.ConeGeometry(0.85, 1.7, 10);
+    const coneMat = new THREE.MeshBasicMaterial({ map: coneTex });
+    hazFr.forEach((f, n) => {
+      if (n % 2 === 0) {
+        const p = this._at(f, (rng() - 0.5) * hw * 1.1);
+        const mesh = new THREE.Mesh(oilGeo, oilMat);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.rotation.z = rng() * 6;
+        mesh.position.set(p.x, 0.09, p.z);
+        this.scene.add(mesh);
+        this.hazards.push({ type: 'oil', x: p.x, z: p.z, r: 2.4, mesh, back: 0 });
+      } else {
+        const side = rng() < 0.5 ? -1 : 1;
+        for (let k = 0; k < 3; k++) {
+          const p = this._at(f + k * 4 / tr.length, side * (hw * 0.55 - k * 1.4));
+          const mesh = new THREE.Mesh(coneGeo, coneMat);
+          mesh.position.set(p.x, 0.85, p.z);
+          this.scene.add(mesh);
+          this.hazards.push({ type: 'cone', x: p.x, z: p.z, r: 1.5, mesh, back: 0 });
+        }
+      }
+    });
+  }
+
+  // ---------- picking and using items ----------
+
+  _roll(kart) {
+    const n = this.race.karts.length;
+    const place = this.race.placeOf(kart);
+    const t = n > 1 ? (place - 1) / (n - 1) : 0;
+    let total = 0;
+    const w = {};
+    for (const k of ITEM_NAMES) {
+      w[k] = lerp(ODDS_FIRST[k], ODDS_LAST[k], t);
+      total += w[k];
+    }
+    let r = this.rng() * total;
+    for (const k of ITEM_NAMES) {
+      r -= w[k];
+      if (r <= 0) return k;
+    }
+    return 'jar';
+  }
+
+  _give(kart, name) {
+    kart.item = name;
+    kart.itemCount = name === 'jar3' || name === 'boost3' ? 3 : 1;
+    kart.cpuUseT = 1.6 + this.rng() * 3.2;
+    if (kart.isPlayer) this.race.events.push({ type: 'item-get', item: name });
+  }
+
+  /** The picture to show in the item slot right now: the held item, or a shuffling one while rolling. */
+  slotIcon(kart) {
+    if (kart.itemRollT > 0) return ITEM_NAMES[Math.floor(this.t * 12) % ITEM_NAMES.length];
+    return kart.item || null;
+  }
+
+  _forward(kart) {
+    return [-Math.sin(kart.psi), -Math.cos(kart.psi)];
+  }
+
+  /** Use the held item. back = throw or drop it behind. */
+  use(kart, back = false) {
+    if (!kart.item || kart.itemRollT > 0 || kart.finished) return false;
+    const name = kart.item;
+    const S = this.S;
+    const [fx, fz] = this._forward(kart);
+    const ev = (type, extra) => kart.isPlayer && this.race.events.push({ type, item: name, ...extra });
+    const consume = () => {
+      kart.itemCount--;
+      if (kart.itemCount <= 0) {
+        kart.item = null;
+        kart.itemCount = 0;
+      } else {
+        kart.cpuUseT = 0.8 + this.rng() * 1.6;
+      }
+    };
+    switch (name) {
+      case 'jar':
+      case 'jar3': {
+        const dir = back ? -1 : 1;
+        this._shoot('jar', kart, fx * dir, fz * dir, 46 * S);
+        ev('item-use');
+        consume();
+        break;
+      }
+      case 'notice':
+        this._shoot('notice', kart, fx, fz, 38 * S);
+        ev('item-use');
+        consume();
+        break;
+      case 'pothole': {
+        const px = kart.x - fx * 3.4;
+        const pz = kart.z - fz * 3.4;
+        const mesh = new THREE.Mesh(this._holeGeo(), this._holeMat());
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.set(px, 0.11, pz);
+        this.scene.add(mesh);
+        this.holes.push({ x: px, z: pz, owner: kart, age: 0, mesh });
+        ev('item-use');
+        consume();
+        break;
+      }
+      case 'boost':
+      case 'boost3':
+        kart.boostT = Math.max(kart.boostT, 1.0);
+        kart.spd = Math.max(kart.spd, kart.cls.max * S * 0.7);
+        ev('item-use');
+        consume();
+        break;
+      case 'honk':
+        this._honk(kart);
+        ev('item-use');
+        consume();
+        break;
+      case 'golden':
+        kart.goldenT = 6;
+        ev('item-use');
+        consume();
+        break;
+      default:
+        consume();
+    }
+    return true;
+  }
+
+  _holeGeo() {
+    if (!this._hg) this._hg = new THREE.CircleGeometry(1.7, 16);
+    return this._hg;
+  }
+
+  _holeMat() {
+    if (!this._hm) {
+      const tex = canvasTexture(64, 64, (ctx) => {
+        const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+        g.addColorStop(0, '#0e0816');
+        g.addColorStop(0.7, '#241636');
+        g.addColorStop(0.82, '#6b5b4b');
+        g.addColorStop(1, 'rgba(107,91,75,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 64, 64);
+      }, {});
+      this._hm = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    }
+    return this._hm;
+  }
+
+  _shoot(type, owner, dx, dz, speed) {
+    const sp = new THREE.Sprite(this._spriteMat(type === 'jar' ? 'jar' : 'notice'));
+    sp.scale.set(2.2, 2.2, 1);
+    const x = owner.x + dx * 3;
+    const z = owner.z + dz * 3;
+    sp.position.set(x, 1.2, z);
+    this.scene.add(sp);
+    const shot = { type, x, z, vx: dx * speed, vz: dz * speed, owner, spr: sp, age: 0, bounces: 0, hint: owner.hint, target: null, lat: 0, i: owner.hint, speed };
+    if (type === 'notice') {
+      // Aim at the kart one place ahead. In first place it just runs down the road.
+      const rank = this.race.ranking();
+      const idx = rank.indexOf(owner);
+      shot.target = idx > 0 ? rank[idx - 1] : null;
+      const pr = this.track.project(x, z, owner.hint);
+      shot.i = pr.i;
+      shot.lat = pr.lat;
+      shot.fi = pr.i;
+    }
+    this.shots.push(shot);
+  }
+
+  _honk(kart) {
+    const geo = new THREE.RingGeometry(0.85, 1, 28);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(kart.x, 0.5, kart.z);
+    this.scene.add(mesh);
+    this.fx.push({ mesh, geo, mat, age: 0, owner: kart });
+    const R = 13;
+    for (const o of this.race.karts) {
+      if (o === kart) continue;
+      const dx = o.x - kart.x;
+      const dz = o.z - kart.z;
+      const d = Math.hypot(dx, dz);
+      if (d < R && d > 0.01) {
+        const k = (1 - d / R);
+        o.kx += (dx / d) * 22 * k;
+        o.kz += (dz / d) * 22 * k;
+        o.spd *= 1 - 0.2 * k;
+        if (o.isPlayer) this.race.events.push({ type: 'honked' });
+      }
+    }
+    for (const s of this.shots.slice()) {
+      if (s.owner !== kart && Math.hypot(s.x - kart.x, s.z - kart.z) < R + 2) this._removeShot(s);
+    }
+    for (const h of this.holes.slice()) {
+      if (Math.hypot(h.x - kart.x, h.z - kart.z) < R) this._removeHole(h);
+    }
+  }
+
+  _removeShot(s) {
+    this.scene.remove(s.spr);
+    const i = this.shots.indexOf(s);
+    if (i >= 0) this.shots.splice(i, 1);
+  }
+
+  _removeHole(h) {
+    this.scene.remove(h.mesh);
+    const i = this.holes.indexOf(h);
+    if (i >= 0) this.holes.splice(i, 1);
+  }
+
+  // ---------- hits ----------
+
+  /**
+   * Hit a kart. kind: 'spin' or 'flat'. Returns false if the kart was protected
+   * (recovering, golden, or a shield jar took the hit).
+   */
+  _hit(kart, kind, by = null) {
+    if (kart.finished || kart.invulnT > 0 || kart.goldenT > 0 || kart.spinT > 0 || kart.flatT > 0) return false;
+    if (kart.item === 'jar3' && kart.itemCount > 0) {
+      kart.itemCount--;
+      if (kart.itemCount <= 0) kart.item = null;
+      if (kart.isPlayer) this.race.events.push({ type: 'blocked' });
+      return false;
+    }
+    if (kind === 'flat') {
+      kart.flatT = 1.5;
+      kart.invulnT = 1.5 + 2.2;
+      kart.spd *= 0.3;
+    } else {
+      kart.spinT = 1.1;
+      kart.spinAng = 0;
+      kart.invulnT = 1.1 + 2.2;
+    }
+    kart.coins = Math.max(0, kart.coins - 2);
+    kart._endDrift && kart._endDrift(true);
+    kart.boostT = 0;
+    if (kart.isPlayer) this.race.events.push({ type: 'hit', kind });
+    else if (by && by.isPlayer) this.race.events.push({ type: 'nice-hit' });
+    return true;
+  }
+
+  // ---------- per-frame ----------
+
+  update(dt) {
+    this.t += dt;
+    const karts = this.race.karts;
+    const tr = this.track;
+
+    for (const k of karts) {
+      if (k.itemRollT > 0) {
+        k.itemRollT -= dt;
+        if (k.itemRollT <= 0) {
+          k.itemRollT = 0;
+          this._give(k, this._roll(k));
+        }
+      }
+      if (k.invulnT > 0) k.invulnT = Math.max(0, k.invulnT - dt);
+      if (k.goldenT > 0) {
+        k.goldenT = Math.max(0, k.goldenT - dt);
+        k.boostT = Math.max(k.boostT, 0.3);
+      }
+    }
+
+    // Item boxes.
+    for (const b of this.boxes) {
+      if (b.back > 0) {
+        b.back -= dt;
+        b.mesh.visible = b.back <= 0;
+      } else {
+        b.mesh.rotation.y += dt * 2.2;
+        b.mesh.rotation.x = 0.35;
+        b.mesh.position.y = 1.6 + Math.sin(this.t * 2.6 + b.phase) * 0.3;
+        for (const k of karts) {
+          if (k.item || k.itemRollT > 0 || k.finished) continue;
+          const dx = k.x - b.x;
+          const dz = k.z - b.z;
+          if (dx * dx + dz * dz < 2.7 * 2.7) {
+            b.back = 4.5;
+            b.mesh.visible = false;
+            k.itemRollT = k.isPlayer ? 1.6 : 1.1;
+            if (k.isPlayer) this.race.events.push({ type: 'item-roll' });
+            break;
+          }
+        }
+      }
+    }
+
+    // Boost pads.
+    for (const p of this.pads) {
+      for (const k of karts) {
+        const dx = k.x - p.x;
+        const dz = k.z - p.z;
+        if (dx * dx + dz * dz < p.r * p.r && !(k.padT > 0)) {
+          k.padT = 0.8;
+          k.boostT = Math.max(k.boostT, 1.0);
+          k.spd = Math.max(k.spd, k.cls.max * this.S * 0.85);
+          if (k.isPlayer) this.race.events.push({ type: 'pad' });
+        }
+      }
+    }
+    for (const k of karts) if (k.padT > 0) k.padT -= dt;
+
+    // Coins.
+    for (const c of this.coins) {
+      if (c.back > 0) {
+        c.back -= dt;
+        c.spr.visible = c.back <= 0;
+        continue;
+      }
+      c.spr.position.y = 1.3 + Math.sin(this.t * 3 + c.phase) * 0.18;
+      c.spr.scale.x = 1.5 * (0.35 + 0.65 * Math.abs(Math.cos(this.t * 3.2 + c.phase)));
+      for (const k of karts) {
+        if (k.coins >= 10 || k.finished) continue;
+        const dx = k.x - c.x;
+        const dz = k.z - c.z;
+        if (dx * dx + dz * dz < 2.2 * 2.2) {
+          k.coins++;
+          c.back = 12;
+          c.spr.visible = false;
+          if (k.isPlayer) this.race.events.push({ type: 'coin', n: k.coins });
+          break;
+        }
+      }
+    }
+
+    // Hazards (only the player is caught by these; CPUs know the road).
+    for (const h of this.hazards) {
+      if (h.back > 0) {
+        h.back -= dt;
+        h.mesh.visible = h.back <= 0;
+        continue;
+      }
+      const k = this.race.player;
+      const dx = k.x - h.x;
+      const dz = k.z - h.z;
+      if (dx * dx + dz * dz < h.r * h.r) {
+        if (h.type === 'oil') {
+          if (this._hit(k, 'spin')) k.spinT = 0.8;
+        } else if (!k.finished) {
+          h.back = 8;
+          h.mesh.visible = false;
+          k.spd *= 0.6;
+          this.race.events.push({ type: 'cone' });
+        }
+      }
+    }
+
+    // Potholes.
+    for (const h of this.holes.slice()) {
+      h.age += dt;
+      if (h.age > 30) {
+        this._removeHole(h);
+        continue;
+      }
+      for (const k of karts) {
+        if (h.age < 0.7 && k === h.owner) continue;
+        const dx = k.x - h.x;
+        const dz = k.z - h.z;
+        if (dx * dx + dz * dz < 2.3 * 2.3) {
+          if (this._hit(k, 'spin', h.owner)) this._removeHole(h);
+          else if (k.item === 'jar3' || k.goldenT > 0) this._removeHole(h);
+          break;
+        }
+      }
+    }
+
+    // Jars and notices.
+    for (const s of this.shots.slice()) {
+      s.age += dt;
+      if (s.age > (s.type === 'jar' ? 8 : 14)) {
+        this._removeShot(s);
+        continue;
+      }
+      if (s.type === 'jar') this._moveJar(s, dt);
+      else this._moveNotice(s, dt);
+      s.spr.position.set(s.x, 1.2 + Math.abs(Math.sin(s.age * 9)) * (s.type === 'jar' ? 0.5 : 0.1), s.z);
+      for (const k of karts) {
+        if (k === s.owner && s.age < 0.6) continue;
+        const dx = k.x - s.x;
+        const dz = k.z - s.z;
+        if (dx * dx + dz * dz < 2.3 * 2.3) {
+          if (s.type === 'notice' && k.invulnT > 0) continue;
+          this._hit(k, s.type === 'notice' ? 'flat' : 'spin', s.owner);
+          this._removeShot(s);
+          if (k.isPlayer) this.race.events.push({ type: 'thud' });
+          break;
+        }
+      }
+    }
+
+    // Honk rings.
+    for (const f of this.fx.slice()) {
+      f.age += dt;
+      const r = 1 + f.age * 28;
+      f.mesh.scale.set(r, r, 1);
+      f.mat.opacity = Math.max(0, 0.9 - f.age * 2.2);
+      f.mesh.position.set(f.owner.x, 0.5, f.owner.z);
+      if (f.age > 0.4) {
+        this.scene.remove(f.mesh);
+        f.geo.dispose();
+        f.mat.dispose();
+        this.fx.splice(this.fx.indexOf(f), 1);
+      }
+    }
+
+    this._orbit(dt);
+  }
+
+  _moveJar(s, dt) {
+    const tr = this.track;
+    s.x += s.vx * dt;
+    s.z += s.vz * dt;
+    const pr = tr.project(s.x, s.z, s.hint);
+    s.hint = pr.i;
+    const lim = tr.wallLat - 1.4;
+    if (Math.abs(pr.lat) > lim) {
+      const sg = Math.sign(pr.lat);
+      const nx = tr.nx[pr.i] * sg;
+      const nz = tr.nz[pr.i] * sg;
+      const dot = s.vx * nx + s.vz * nz;
+      if (dot > 0) {
+        s.vx -= 2 * dot * nx;
+        s.vz -= 2 * dot * nz;
+        s.bounces++;
+      }
+      const over = Math.abs(pr.lat) - lim;
+      s.x -= nx * over;
+      s.z -= nz * over;
+      if (s.bounces > 5) this._removeShot(s);
+    }
+  }
+
+  _moveNotice(s, dt) {
+    const tr = this.track;
+    const N = tr.N;
+    s.fi += (s.speed * dt) / tr.ds;
+    const i = Math.floor(s.fi) % N;
+    s.i = i;
+    if (s.target) {
+      const want = clamp(s.target.lat, -tr.halfW, tr.halfW);
+      const k = 1 - Math.exp(-3 * dt);
+      s.lat += (want - s.lat) * k;
+      // Close the gap: the notice runs faster when far behind its target.
+      const gap = (s.target.dist - (s.owner.dist)) * tr.length;
+      s.speed = (38 * this.S) * (1 + clamp(gap / 120, 0, 0.35));
+    }
+    s.x = tr.px[i] + tr.nx[i] * s.lat;
+    s.z = tr.pz[i] + tr.nz[i] * s.lat;
+  }
+
+  _orbit(dt) {
+    // Jars that circle a kart holding Triple Jars.
+    for (const k of this.race.karts) {
+      const have = k.item === 'jar3' ? k.itemCount : 0;
+      let list = this.orbitSprites.get(k);
+      if (!list) {
+        list = [];
+        this.orbitSprites.set(k, list);
+      }
+      while (list.length < have) {
+        const sp = new THREE.Sprite(this._spriteMat('jar'));
+        sp.scale.set(1.5, 1.5, 1);
+        this.scene.add(sp);
+        list.push(sp);
+      }
+      while (list.length > have) this.scene.remove(list.pop());
+      list.forEach((sp, n) => {
+        const a = this.t * 4.5 + (n / Math.max(1, have)) * Math.PI * 2;
+        sp.position.set(k.x + Math.cos(a) * 2.5, 1.2 + (k.hopY || 0), k.z + Math.sin(a) * 2.5);
+      });
+    }
+  }
+
+  // ---------- CPU use ----------
+
+  /** Decide whether a CPU kart should use its item now. Returns { use, back } or null. */
+  cpuDecide(kart, dt) {
+    if (!kart.item || kart.itemRollT > 0 || kart.finished) return null;
+    kart.cpuUseT -= dt;
+    if (kart.cpuUseT > 0) return null;
+    const tr = this.track;
+    const karts = this.race.karts;
+    const [fx, fz] = this._forward(kart);
+    const rx = Math.cos(kart.psi);
+    const rz = -Math.sin(kart.psi);
+    const ahead = (maxD, maxSide) =>
+      karts.some((o) => {
+        if (o === kart) return false;
+        const dx = o.x - kart.x;
+        const dz = o.z - kart.z;
+        const a = dx * fx + dz * fz;
+        return a > 6 && a < maxD && Math.abs(dx * rx + dz * rz) < maxSide;
+      });
+    const behind = (maxD, maxSide) =>
+      karts.some((o) => {
+        if (o === kart) return false;
+        const dx = o.x - kart.x;
+        const dz = o.z - kart.z;
+        const a = -(dx * fx + dz * fz);
+        return a > 4 && a < maxD && Math.abs(dx * rx + dz * rz) < maxSide;
+      });
+    // Targeting the player is dialed down so racing against the CPUs stays fun.
+    const gentle = () => this.rng() < this.aggro;
+    const wait = () => {
+      kart.cpuUseT = 0.4;
+      kart.cpuHeld = (kart.cpuHeld || 0) + 0.4;
+      return kart.cpuHeld > 14 ? { use: true, back: false } : null;
+    };
+    switch (kart.item) {
+      case 'jar':
+      case 'jar3':
+        if (ahead(45, 4) && gentle()) return { use: true, back: false };
+        if (behind(22, 3.2) && gentle()) return { use: true, back: true };
+        return wait();
+      case 'notice':
+        if (kart !== this.race.ranking()[0] && gentle()) return { use: true, back: false };
+        return wait();
+      case 'pothole':
+        if (behind(26, 5) && gentle()) return { use: true, back: true };
+        return wait();
+      case 'boost':
+      case 'boost3': {
+        const i = kart.hint >= 0 ? kart.hint : 0;
+        if (tr.turnAhead(i, 38) < 0.3) return { use: true, back: false };
+        return wait();
+      }
+      case 'honk': {
+        const near = karts.some((o) => o !== kart && Math.hypot(o.x - kart.x, o.z - kart.z) < 9);
+        if (near && gentle()) return { use: true, back: false };
+        return wait();
+      }
+      default:
+        return { use: true, back: false };
+    }
+  }
+
+  dispose() {
+    for (const t of Object.values(this._tex)) t.dispose();
+    for (const m of Object.values(this._mat)) m.dispose();
+  }
+}

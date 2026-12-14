@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { Kart } from './physics.js';
 import { CpuDriver } from './ai.js';
 import { KartSprite, Sparks } from './sprites.js';
+import { ItemSystem } from './items.js';
 import { clamp, wrapAngle, makeRng } from './util.js';
 
 export const STEP = 1 / 60;
@@ -13,7 +14,7 @@ export class Race {
    * entries: [{ id, name, cls: 'light'|'medium'|'heavy', atlas, isPlayer }]
    * The entry order is the grid order (pole position first).
    */
-  constructor({ renderer, track, entries, input, laps, difficulty = 1, seed = 3, speedScale = 1, camera = {} }) {
+  constructor({ renderer, track, entries, input, laps, difficulty = 1, seed = 3, speedScale = 1, camera = {}, items = false, itemAggro = 0.55 }) {
     this.S = speedScale;
     this.camCfg = { dist: 8.6, height: 4.1, fov: 62, fovSpeed: 6, fovBoost: 8, ...camera };
     this.renderer = renderer;
@@ -47,6 +48,8 @@ export class Race {
     this.autopilot = new CpuDriver({ skill: 0.9, lane: 0, seed: 77 });
     this.sparks = new Sparks();
     this.sparks.addTo(this.scene);
+    this.items = items ? new ItemSystem(this, { aggro: itemAggro, seed: seed + 88 }) : null;
+    this._prevItem = false;
 
     this.phase = 'countdown'; // countdown, racing, finished
     this.countT = 3.2;
@@ -123,6 +126,16 @@ export class Race {
       else if (kart.isPlayer && kart.finished) inp = this.autopilot.drive(kart, dt, this.track, this.karts);
       else inp = this.drivers.get(kart).drive(kart, dt, this.track, this.karts);
       this._catchUp(kart);
+      if (this.items && this.phase !== 'countdown') {
+        if (kart.isPlayer && !kart.finished) {
+          // A fresh press uses the item. Holding BRAKE throws or drops it backward.
+          if (inp.item && !this._prevItem) this.items.use(kart, !!inp.brake);
+          this._prevItem = !!inp.item;
+        } else if (!kart.isPlayer) {
+          const d = this.items.cpuDecide(kart, dt);
+          if (d) this.items.use(kart, d.back);
+        }
+      }
       kart.step(dt, inp, this.track);
       if (kart.stuckT > 2.5) kart.respawn(this.track);
       if (!kart.finished && kart.dist >= this.laps) {
@@ -146,6 +159,7 @@ export class Race {
       }
     }
     this._collide();
+    if (this.items && this.phase !== 'countdown') this.items.update(dt);
     this._wrongWay(dt);
     this.sparks.update(dt, this.player);
   }
@@ -292,6 +306,7 @@ export class Race {
   }
 
   dispose() {
+    if (this.items) this.items.dispose();
     this.scene.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
       if (o.material) {
