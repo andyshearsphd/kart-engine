@@ -43,6 +43,7 @@ export class Kart {
     this.hint = -1;
     this.lat = 0;
     this.offroad = false;
+    this.braking = false;
     this.wallContact = false;
     this.wallHitFlag = 0; // set to a small timer on impact so the game can play a sound
     this.dist = 0;
@@ -102,6 +103,7 @@ export class Kart {
     const steerIn = live ? clamp(inp.steer || 0, -1, 1) : 0;
     let gas = live && !!inp.gas;
     const brake = live && !!inp.brake;
+    this.braking = brake && !gas && this.spd > 6 * this.S;
     const driftBtn = live && !!inp.drift;
     this.steerSm += (steerIn - this.steerSm) * Math.min(1, dt * 12);
     if (this.wallHitFlag > 0) this.wallHitFlag = Math.max(0, this.wallHitFlag - dt);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Road sounds are about 5x quieter: softer engine, quieter gravel.
+- New drift squeal (wobbling noise plus a singing tone that rises with the drift tier) and a brake squeal that drops in pitch as the kart slows. `Kart.braking` added.
+- Music rewritten: slower funk groove, pad, filtered bass, plucked lead with echo, stabs, reverb, fuller drums.
+
 ## 0.2.0
 
 - Added `speedScale` and `camera` options to `Race` so a game can run faster with a wider, closer camera. Defaults keep 0.1.0 behavior.

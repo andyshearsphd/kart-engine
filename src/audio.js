@@ -16,7 +16,9 @@ const LEAD = [
   [81, 81, null, 76, 72, null, 76, 81],
   [84, 81, null, 77, 81, null, 84, null],
 ];
-const BPM = 152;
+const BPM = 132;
+// Chord tones for the pad, one chord per bar (matches CHORD_ROOTS).
+const CHORD_TYPES = [[0, 4, 7, 11], [0, 4, 7, 10], [0, 3, 7, 10], [0, 4, 7, 11], [0, 4, 7, 11], [0, 4, 7, 10], [0, 3, 7, 10], [0, 4, 7, 14]];
 
 export class Sfx {
   constructor({ sound = true, music = true } = {}) {
@@ -54,8 +56,38 @@ export class Sfx {
       this.sfxBus.gain.value = this.soundOn ? 1 : 0;
       this.sfxBus.connect(this.master);
       this.musicBus = c.createGain();
-      this.musicBus.gain.value = this.musicOn ? 0.16 : 0;
+      this.musicBus.gain.value = this.musicOn ? 0.2 : 0;
       this.musicBus.connect(this.master);
+      // Music goes through a small generated reverb and a soft echo so it sounds like a room, not a chip.
+      this.musicIn = c.createGain();
+      this.musicIn.connect(this.musicBus);
+      const verb = c.createConvolver();
+      const rl = Math.floor(c.sampleRate * 1.4);
+      const ir = c.createBuffer(2, rl, c.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = ir.getChannelData(ch);
+        for (let i = 0; i < rl; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / rl, 2.6);
+      }
+      verb.buffer = ir;
+      const vg = c.createGain();
+      vg.gain.value = 0.28;
+      this.musicIn.connect(verb);
+      verb.connect(vg);
+      vg.connect(this.musicBus);
+      const dly = c.createDelay(1);
+      dly.delayTime.value = (60 / BPM) * 0.75;
+      const fb = c.createGain();
+      fb.gain.value = 0.28;
+      const dlp = c.createBiquadFilter();
+      dlp.type = 'lowpass';
+      dlp.frequency.value = 2400;
+      this.delayIn = c.createGain();
+      this.delayIn.gain.value = 0.35;
+      this.delayIn.connect(dly);
+      dly.connect(dlp);
+      dlp.connect(fb);
+      fb.connect(dly);
+      dlp.connect(this.musicBus);
       // One second of white noise, reused everywhere.
       const len = c.sampleRate;
       this.noise = c.createBuffer(1, len, c.sampleRate);
@@ -78,7 +110,7 @@ export class Sfx {
 
   setMusic(on) {
     this.musicOn = on;
-    if (this.ctx) this.musicBus.gain.setTargetAtTime(on ? 0.16 : 0, this.ctx.currentTime, 0.05);
+    if (this.ctx) this.musicBus.gain.setTargetAtTime(on ? 0.2 : 0, this.ctx.currentTime, 0.05);
   }
 
   suspend() {
@@ -93,47 +125,97 @@ export class Sfx {
 
   _buildEngine() {
     const c = this.ctx;
+    // Engine: a soft low motor. Two detuned saws through a low filter, no harsh square buzz.
     const out = c.createGain();
     out.gain.value = 0;
     const filter = c.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 600;
+    filter.frequency.value = 400;
+    filter.Q.value = 2;
     const o1 = c.createOscillator();
     o1.type = 'sawtooth';
     const o2 = c.createOscillator();
-    o2.type = 'square';
-    const g2 = c.createGain();
-    g2.gain.value = 0.5;
+    o2.type = 'sawtooth';
+    o2.detune.value = 9;
+    const o3 = c.createOscillator();
+    o3.type = 'triangle';
+    const g3 = c.createGain();
+    g3.gain.value = 0.9;
     o1.connect(filter);
-    o2.connect(g2);
-    g2.connect(filter);
+    o2.connect(filter);
+    o3.connect(g3);
+    g3.connect(filter);
     filter.connect(out);
     out.connect(this.sfxBus);
     o1.start();
     o2.start();
+    o3.start();
 
-    // Tire screech while drifting.
+    // Tire squeal while drifting: a wobbling band of noise plus a thin singing tone.
     const sn = c.createBufferSource();
     sn.buffer = this.noise;
     sn.loop = true;
     const sf = c.createBiquadFilter();
     sf.type = 'bandpass';
-    sf.frequency.value = 1800;
-    sf.Q.value = 7;
+    sf.frequency.value = 2100;
+    sf.Q.value = 9;
     const sg = c.createGain();
     sg.gain.value = 0;
     sn.connect(sf);
     sf.connect(sg);
     sg.connect(this.sfxBus);
     sn.start();
+    const sq = c.createOscillator();
+    sq.type = 'triangle';
+    sq.frequency.value = 1180;
+    const sqg = c.createGain();
+    sqg.gain.value = 0;
+    const lfo = c.createOscillator();
+    lfo.frequency.value = 7.5;
+    const lfoG = c.createGain();
+    lfoG.gain.value = 55;
+    lfo.connect(lfoG);
+    lfoG.connect(sq.frequency);
+    sq.connect(sqg);
+    sqg.connect(this.sfxBus);
+    sq.start();
+    lfo.start();
 
-    // Gravel rumble when off the road.
+    // Brake squeal: a falling high tone with a rubbery noise bed.
+    const bn = c.createBufferSource();
+    bn.buffer = this.noise;
+    bn.loop = true;
+    const bf = c.createBiquadFilter();
+    bf.type = 'bandpass';
+    bf.frequency.value = 3000;
+    bf.Q.value = 5;
+    const bg = c.createGain();
+    bg.gain.value = 0;
+    bn.connect(bf);
+    bf.connect(bg);
+    bg.connect(this.sfxBus);
+    bn.start();
+    const bo = c.createOscillator();
+    bo.type = 'sawtooth';
+    bo.frequency.value = 1500;
+    const bof = c.createBiquadFilter();
+    bof.type = 'bandpass';
+    bof.frequency.value = 1700;
+    bof.Q.value = 12;
+    const bog = c.createGain();
+    bog.gain.value = 0;
+    bo.connect(bof);
+    bof.connect(bog);
+    bog.connect(this.sfxBus);
+    bo.start();
+
+    // Off-road: a quiet crunchy hush.
     const rn = c.createBufferSource();
     rn.buffer = this.noise;
     rn.loop = true;
     const rf = c.createBiquadFilter();
     rf.type = 'lowpass';
-    rf.frequency.value = 500;
+    rf.frequency.value = 380;
     const rg = c.createGain();
     rg.gain.value = 0;
     rn.connect(rf);
@@ -141,7 +223,8 @@ export class Sfx {
     rg.connect(this.sfxBus);
     rn.start();
 
-    this.engine = { out, filter, o1, o2, sg, sf, rg };
+    this.engine = { out, filter, o1, o2, o3, sg, sf, sq, sqg, bg, bf, bog, bo, rg };
+    this._brakeT = 0;
   }
 
   /** Call every frame with the player's kart while racing. */
@@ -150,23 +233,39 @@ export class Sfx {
     const e = this.engine;
     const t = this.ctx.currentTime;
     if (!active || !kart) {
-      e.out.gain.setTargetAtTime(0, t, 0.05);
-      e.sg.gain.setTargetAtTime(0, t, 0.05);
-      e.rg.gain.setTargetAtTime(0, t, 0.05);
+      for (const g of [e.out, e.sg, e.sqg, e.bg, e.bog, e.rg]) g.gain.setTargetAtTime(0, t, 0.05);
       return;
     }
     const frac = Math.min(1.2, Math.abs(kart.spd) / (36 * S));
     const boost = kart.boostT > 0 ? 1 : 0;
-    const f = 52 + frac * 130 + boost * 35;
+    const f = 44 + frac * 95 + boost * 28;
     e.o1.frequency.setTargetAtTime(f, t, 0.05);
-    e.o2.frequency.setTargetAtTime(f * 0.5, t, 0.05);
-    e.filter.frequency.setTargetAtTime(380 + frac * 900 + boost * 500, t, 0.08);
-    e.out.gain.setTargetAtTime(0.1 + frac * 0.07, t, 0.06);
-    const drift = kart.drifting ? 0.07 + kart.driftTier * 0.02 : 0;
-    e.sg.gain.setTargetAtTime(drift, t, 0.04);
-    e.sf.frequency.setTargetAtTime(1500 + kart.driftTier * 500, t, 0.1);
-    const rough = kart.offroad && frac > 0.1 ? 0.1 * Math.min(1, frac * 1.5) : 0;
-    e.rg.gain.setTargetAtTime(rough, t, 0.05);
+    e.o2.frequency.setTargetAtTime(f, t, 0.05);
+    e.o3.frequency.setTargetAtTime(f * 0.5, t, 0.05);
+    e.filter.frequency.setTargetAtTime(260 + frac * 520 + boost * 350, t, 0.08);
+    e.out.gain.setTargetAtTime(0.035 + frac * 0.035, t, 0.06);
+
+    // Drift squeal grows with the drift tier, and fades in as the slide builds.
+    const dr = kart.drifting ? 1 : 0;
+    e.sg.gain.setTargetAtTime(dr * (0.07 + kart.driftTier * 0.015), t, 0.06);
+    e.sf.frequency.setTargetAtTime(1900 + kart.driftTier * 350 + Math.sin(t * 9) * 120, t, 0.05);
+    e.sqg.gain.setTargetAtTime(dr * (0.03 + kart.driftTier * 0.008), t, 0.08);
+    e.sq.frequency.setTargetAtTime(1050 + kart.driftTier * 160, t, 0.1);
+
+    // Braking: squeal that drops in pitch as the kart slows.
+    const br = kart.braking ? Math.min(1, frac * 1.6) : 0;
+    e.bg.gain.setTargetAtTime(br * 0.05, t, 0.04);
+    e.bf.frequency.setTargetAtTime(1800 + frac * 1800, t, 0.05);
+    e.bog.gain.setTargetAtTime(br * 0.03, t, 0.04);
+    e.bo.frequency.setTargetAtTime(700 + frac * 1100, t, 0.05);
+    if (kart.braking && this._brakeT <= 0 && frac > 0.25) {
+      this._brakeT = 1;
+      this._burst(0.09, 1800, 600, 0.06, 'bandpass'); // initial bite of the pads
+    }
+    if (!kart.braking) this._brakeT = 0;
+
+    const rough = kart.offroad && frac > 0.1 ? 0.028 * Math.min(1, frac * 1.5) : 0;
+    e.rg.gain.setTargetAtTime(rough, t, 0.06);
   }
 
   // ---------- one shots ----------
@@ -270,18 +369,36 @@ export class Sfx {
     this._timer = null;
   }
 
-  _note(m, t, dur, type, vol) {
+  // A plucked or held synth voice: detuned saws through a filter with its own envelope.
+  _voice(m, t, dur, { vol = 0.3, cutoff = 1800, peak = 4000, atk = 0.01, rel = 0.1, detune = 7, type = 'sawtooth', dest = null, sendDelay = 0 } = {}) {
     const c = this.ctx;
-    const o = c.createOscillator();
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.Q.value = 1.5;
+    f.frequency.setValueAtTime(peak, t);
+    f.frequency.exponentialRampToValueAtTime(cutoff, t + Math.min(dur, 0.35));
     const g = c.createGain();
-    o.type = type;
-    o.frequency.value = midiHz(m);
-    g.gain.setValueAtTime(vol, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g);
-    g.connect(this.musicBus);
-    o.start(t);
-    o.stop(t + dur + 0.02);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + atk);
+    g.gain.setValueAtTime(vol, t + Math.max(atk, dur - rel));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur + rel);
+    for (const d of [-detune, detune]) {
+      const o = c.createOscillator();
+      o.type = type;
+      o.frequency.value = midiHz(m);
+      o.detune.value = d;
+      o.connect(f);
+      o.start(t);
+      o.stop(t + dur + rel + 0.05);
+    }
+    f.connect(g);
+    g.connect(dest || this.musicIn);
+    if (sendDelay) {
+      const s = c.createGain();
+      s.gain.value = sendDelay;
+      g.connect(s);
+      s.connect(this.delayIn);
+    }
   }
 
   _drum(t, kind) {
@@ -289,52 +406,87 @@ export class Sfx {
     if (kind === 'kick') {
       const o = c.createOscillator();
       const g = c.createGain();
-      o.frequency.setValueAtTime(150, t);
-      o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
-      g.gain.setValueAtTime(0.9, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      o.frequency.setValueAtTime(130, t);
+      o.frequency.exponentialRampToValueAtTime(42, t + 0.09);
+      g.gain.setValueAtTime(0.85, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
       o.connect(g);
       g.connect(this.musicBus);
       o.start(t);
-      o.stop(t + 0.2);
+      o.stop(t + 0.25);
       return;
     }
     const s = c.createBufferSource();
     s.buffer = this.noise;
     const f = c.createBiquadFilter();
-    f.type = 'highpass';
-    f.frequency.value = kind === 'snare' ? 1500 : 6000;
+    const snare = kind === 'snare';
+    f.type = snare ? 'bandpass' : 'highpass';
+    f.frequency.value = snare ? 2200 : 7500;
+    f.Q.value = snare ? 0.8 : 0.7;
     const g = c.createGain();
-    const dur = kind === 'snare' ? 0.12 : 0.03;
-    g.gain.setValueAtTime(kind === 'snare' ? 0.5 : 0.12, t);
+    const dur = snare ? 0.16 : kind === 'ohat' ? 0.14 : 0.04;
+    g.gain.setValueAtTime(snare ? 0.55 : kind === 'ohat' ? 0.1 : 0.07, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     s.connect(f);
     f.connect(g);
-    g.connect(this.musicBus);
-    s.start(t);
+    g.connect(snare ? this.musicIn : this.musicBus);
+    s.start(t, Math.random() * 0.5);
     s.stop(t + dur + 0.02);
+    if (snare) {
+      // A short body under the snare so it has some weight.
+      const o = c.createOscillator();
+      const og = c.createGain();
+      o.frequency.setValueAtTime(220, t);
+      o.frequency.exponentialRampToValueAtTime(130, t + 0.08);
+      og.gain.setValueAtTime(0.3, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      o.connect(og);
+      og.connect(this.musicBus);
+      o.start(t);
+      o.stop(t + 0.12);
+    }
   }
 
   _schedule() {
     if (!this.ctx || !this.musicPlaying) return;
-    const eighth = 60 / BPM / 2;
+    const sixteenth = 60 / BPM / 4;
+    const eighth = sixteenth * 2;
     while (this._next < this.ctx.currentTime + 0.35) {
-      const bar = Math.floor(this._step / 8) % 8;
-      const s = this._step % 8;
+      const bar = Math.floor(this._step / 16) % 8;
+      const s = this._step % 16;
       const root = CHORD_ROOTS[bar];
-      const t = this._next;
-      // Bass.
-      const bass = [0, null, 12, null, 0, null, 12, 7][s];
-      if (bass !== null) this._note(root + bass, t, eighth * 1.7, 'square', 0.32);
-      // Lead.
-      const n = LEAD[bar][s];
-      if (n !== null) this._note(n, t, eighth * 1.5, 'triangle', 0.55);
-      // Drums.
-      if (s === 0 || s === 4) this._drum(t, 'kick');
-      if (s === 2 || s === 6) this._drum(t, 'snare');
-      this._drum(t, 'hat');
+      const t = this._next + (s % 2 ? sixteenth * 0.14 : 0); // light swing
+      // Pad: one soft chord per bar.
+      if (s === 0) {
+        for (const iv of CHORD_TYPES[bar]) {
+          this._voice(root + 12 + iv, t, eighth * 7, { vol: 0.07, cutoff: 900, peak: 1300, atk: 0.25, rel: 0.5, detune: 11, type: 'sawtooth' });
+        }
+      }
+      // Bass: round, filtered saw with a funky off-beat pattern.
+      const bassPat = [0, null, null, 0, null, 12, null, null, 0, null, 7, null, null, 12, null, 5];
+      if (bassPat[s] !== null) {
+        this._voice(root - 12 + bassPat[s], t, sixteenth * 1.6, { vol: 0.34, cutoff: 380, peak: 1400, atk: 0.005, rel: 0.05, detune: 3 });
+      }
+      // Lead: the melody, on every other 16th slot, as a bright pluck with echo.
+      if (s % 2 === 0) {
+        const n = LEAD[bar][s / 2];
+        if (n !== null) {
+          this._voice(n, t, eighth * 1.4, { vol: 0.16, cutoff: 1500, peak: 5200, atk: 0.006, rel: 0.12, detune: 6, sendDelay: 0.6 });
+        }
+      }
+      // Off-beat stabs on the chord for some drive.
+      if (s === 6 || s === 14) {
+        for (const iv of CHORD_TYPES[bar].slice(1, 4)) {
+          this._voice(root + 24 + iv, t, sixteenth * 1.2, { vol: 0.045, cutoff: 1400, peak: 3600, atk: 0.004, rel: 0.05, detune: 8, type: 'square' });
+        }
+      }
+      // Drums: four on the floor, backbeat snare, hats with an open hat on the off-beats.
+      if (s % 4 === 0) this._drum(t, 'kick');
+      if (s === 4 || s === 12) this._drum(t, 'snare');
+      if (s % 2 === 0) this._drum(t, s % 4 === 2 ? 'ohat' : 'hat');
+      else if (s % 4 === 3) this._drum(t, 'hat');
       this._step++;
-      this._next += eighth;
+      this._next += sixteenth;
     }
   }
 }
