@@ -218,6 +218,10 @@ export class Track {
         ctx.fillRect(w - 6, 0, 3, h);
         ctx.fillStyle = T.centerLine;
         ctx.fillRect(w / 2 - 1, 0, 2, h / 2);
+        // faint seams across the road give the eye something to count at speed
+        ctx.fillStyle = 'rgba(0,0,0,0.16)';
+        ctx.fillRect(7, 0, w - 14, 2);
+        ctx.fillRect(7, h / 2, w - 14, 2);
       },
       { repeat: true }
     );
@@ -254,6 +258,8 @@ export class Track {
     this._addStartLine(group);
     this._addBanner(group);
     this._addTrees(group, this.def.trees ?? 200, this.def.seed ?? 5);
+    if (this.def.posts !== false) this._addPosts(group);
+    this._addSigns(group, this.def.signs || ['MUNCIE', 'GO!', 'SOAPBOX RUN']);
     return group;
   }
 
@@ -437,14 +443,14 @@ export class Track {
     const v = new THREE.Vector3();
     const sc = new THREE.Vector3();
     const col = new THREE.Color();
-    const minClear = this.wallLat + 5;
+    const minClear = this.wallLat + 2.5;
     let placed = 0;
     let tries = 0;
     while (placed < count && tries < count * 40) {
       tries++;
       const i = Math.floor(rng() * this.N);
       const side = rng() > 0.5 ? 1 : -1;
-      const off = this.wallLat + 6 + rng() * 70;
+      const off = this.wallLat + 3 + (rng() < 0.5 ? rng() * 9 : 6 + rng() * 70);
       const x = this.px[i] + this.nx[i] * off * side;
       const z = this.pz[i] + this.nz[i] * off * side;
       let ok = true;
@@ -468,6 +474,73 @@ export class Track {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     group.add(mesh);
+  }
+
+  // Short posts just outside the wall, every few steps, so the road edge streaks past.
+  _addPosts(group) {
+    const gap = this.def.postGap ?? 12;
+    const per = Math.max(1, Math.round(gap / this.ds));
+    const count = Math.floor(this.N / per) * 2;
+    const mesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.7, 2.6, 0.7),
+      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      count
+    );
+    mesh.frustumCulled = false;
+    const m4 = new THREE.Matrix4();
+    const col = new THREE.Color();
+    const cols = [0xffd23f, 0xffffff, 0x8e44ad];
+    let n = 0;
+    for (let i = 0, k = 0; i < this.N && n < count; i += per, k++) {
+      for (const side of [-1, 1]) {
+        const lat = side * (this.wallLat + 1.4);
+        m4.makeTranslation(this.px[i] + this.nx[i] * lat, 1.3, this.pz[i] + this.nz[i] * lat);
+        mesh.setMatrixAt(n, m4);
+        mesh.setColorAt(n, col.set(cols[(k + (side > 0 ? 1 : 0)) % cols.length]));
+        n++;
+      }
+    }
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    group.add(mesh);
+  }
+
+  // Big signs beside the road, facing oncoming karts.
+  _addSigns(group, texts) {
+    if (!texts.length) return;
+    const every = this.def.signEvery ?? 150;
+    const per = Math.round(every / this.ds);
+    let k = 0;
+    for (let i = Math.round(per / 2); i < this.N; i += per, k++) {
+      const side = k % 2 ? 1 : -1;
+      const text = texts[k % texts.length];
+      const tex = canvasTexture(128, 48, (ctx, w, h) => {
+        ctx.fillStyle = k % 3 === 0 ? '#ffd23f' : k % 3 === 1 ? '#8e44ad' : '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#3d1a63';
+        ctx.lineWidth = 5;
+        ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
+        ctx.fillStyle = k % 3 === 0 ? '#3d1a63' : k % 3 === 1 ? '#ffffff' : '#8e44ad';
+        ctx.font = 'bold 26px Impact, "Arial Black", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, w / 2, h / 2 + 2);
+      });
+      const lat = side * (this.wallLat + 5);
+      const holder = new THREE.Group();
+      holder.position.set(this.px[i] + this.nx[i] * lat, 0, this.pz[i] + this.nz[i] * lat);
+      holder.rotation.y = Math.atan2(-this.tx[i], -this.tz[i]) - side * 0.35;
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(9, 3.4), new THREE.MeshBasicMaterial({ map: tex }));
+      board.position.y = 4.4;
+      holder.add(board);
+      for (const dx of [-3.6, 3.6]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.6, 0.4), new THREE.MeshBasicMaterial({ color: 0x444444 }));
+        leg.position.set(dx, 2.3, -0.1);
+        holder.add(leg);
+      }
+      group.add(holder);
+    }
   }
 
   // Points for a minimap, every `step` samples.

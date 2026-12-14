@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Added `speedScale` and `camera` options to `Race` so a game can run faster with a wider, closer camera. Defaults keep 0.1.0 behavior.
+- Added speed-aware camera: field of view widens with speed and boost, boost pulls the camera back, rumble when boosting or off-road.
+- Added `Sfx` (engine, drift, gravel, one-shot effects and an original music loop, all made with Web Audio, no asset files).
+- Added `Haptics` (vibration patterns, with an unverified iPhone workaround).
+- Added roadside posts, billboard signs and closer trees to `Track`, plus road seam lines.
+- New race events: `hop`, `tier`, `boost`.
+
 ## 0.1.0
 
 First version, built for Muncie Kart.

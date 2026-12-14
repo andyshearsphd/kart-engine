@@ -45,9 +45,9 @@ export class CpuDriver {
     const steer = clamp(-err * 2.4, -1, 1);
 
     const corner = track.turnAhead(i, 38);
-    const target = kart.cls.max * kart.speedMul * this.skill * (1 - 0.28 * clamp(corner / 1.1, 0, 1));
+    const target = kart.cls.max * kart.S * kart.speedMul * this.skill * (1 - 0.28 * clamp(corner / 1.1, 0, 1));
     const gas = kart.spd < target;
-    const brake = kart.spd > target * 1.18 && kart.spd > 12;
+    const brake = kart.spd > target * 1.18 && kart.spd > 12 * kart.S;
     return { steer, gas, brake, drift: false };
   }
 }

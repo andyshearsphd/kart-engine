@@ -13,7 +13,9 @@ export class Race {
    * entries: [{ id, name, cls: 'light'|'medium'|'heavy', atlas, isPlayer }]
    * The entry order is the grid order (pole position first).
    */
-  constructor({ renderer, track, entries, input, laps, difficulty = 1, seed = 3 }) {
+  constructor({ renderer, track, entries, input, laps, difficulty = 1, seed = 3, speedScale = 1, camera = {} }) {
+    this.S = speedScale;
+    this.camCfg = { dist: 8.6, height: 4.1, fov: 62, fovSpeed: 6, fovBoost: 8, ...camera };
     this.renderer = renderer;
     this.track = track;
     this.input = input;
@@ -28,7 +30,7 @@ export class Race {
     this.sprites = [];
     this.drivers = new Map();
     entries.forEach((e, k) => {
-      const kart = new Kart({ id: e.id, name: e.name, cls: e.cls, isPlayer: !!e.isPlayer });
+      const kart = new Kart({ id: e.id, name: e.name, cls: e.cls, isPlayer: !!e.isPlayer, speedScale: this.S });
       const slot = track.gridSlot(k);
       kart.place(slot.x, slot.z, slot.yaw, track);
       kart.frozen = true;
@@ -51,6 +53,9 @@ export class Race {
     this.time = 0;
     this.finishCount = 0;
     this.events = [];
+    this._pd = false;
+    this._pt = 0;
+    this._pb = 0;
     this._camInit = false;
     this.camYaw = this.player.psi;
     this.camPos = new THREE.Vector3();
@@ -131,6 +136,14 @@ export class Race {
         }
       }
       if (kart.wallHitFlag > 0.24 && kart.isPlayer) this.events.push({ type: 'wall' });
+      if (kart.isPlayer) {
+        if (kart.drifting && !this._pd) this.events.push({ type: 'hop' });
+        if (kart.drifting && kart.driftTier > this._pt) this.events.push({ type: 'tier', tier: kart.driftTier });
+        if (kart.boostT > 0 && !(this._pb > 0)) this.events.push({ type: 'boost' });
+        this._pd = kart.drifting;
+        this._pt = kart.drifting ? kart.driftTier : 0;
+        this._pb = kart.boostT;
+      }
     }
     this._collide();
     this._wrongWay(dt);
@@ -178,10 +191,10 @@ export class Race {
         B.kz += nz * push * (ib / sum) * 2;
         // Rear-end contact costs the kart behind a little speed.
         const rel = (A.spd * -Math.sin(A.theta) - B.spd * -Math.sin(B.theta)) * nx + (A.spd * -Math.cos(A.theta) - B.spd * -Math.cos(B.theta)) * nz;
-        if (rel > 3) {
+        if (rel > 3 * this.S) {
           A.spd *= 1 - 0.05 * (ib / sum) * 2;
           B.spd *= 1 + 0.01;
-        } else if (rel < -3) {
+        } else if (rel < -3 * this.S) {
           B.spd *= 1 - 0.05 * (ia / sum) * 2;
           A.spd *= 1 + 0.01;
         }
@@ -194,7 +207,7 @@ export class Race {
     const p = this.player;
     const i = p.hint >= 0 ? p.hint : 0;
     const dot = -Math.sin(p.psi) * this.track.tx[i] + -Math.cos(p.psi) * this.track.tz[i];
-    if (dot < -0.35 && p.spd > 4) this._wrong += dt;
+    if (dot < -0.35 && p.spd > 4 * this.S) this._wrong += dt;
     else this._wrong = Math.max(0, this._wrong - dt * 2);
   }
 
@@ -205,7 +218,7 @@ export class Race {
     this.camYaw = p.psi;
     const fx = -Math.sin(this.camYaw);
     const fz = -Math.cos(this.camYaw);
-    this.camPos.set(p.x - fx * 9, 4.4, p.z - fz * 9);
+    this.camPos.set(p.x - fx * this.camCfg.dist, this.camCfg.height, p.z - fz * this.camCfg.dist);
     this._placeCamera(p, 1);
   }
 
@@ -224,17 +237,25 @@ export class Race {
     const fx = -Math.sin(this.camYaw);
     const fz = -Math.cos(this.camYaw);
     const boost = p.boostT > 0 ? 1 : 0;
-    this._fov = (this._fov ?? 62) + ((62 + clamp(Math.abs(p.spd) / 36, 0, 1) * 6 + boost * 8) - (this._fov ?? 62)) * (1 - Math.exp(-4 * dt));
+    const cc = this.camCfg;
+    const fovTarget = cc.fov + clamp(Math.abs(p.spd) / (36 * this.S), 0, 1) * cc.fovSpeed + boost * cc.fovBoost;
+    this._fov = (this._fov ?? cc.fov) + (fovTarget - (this._fov ?? cc.fov)) * (1 - Math.exp(-4 * dt));
     this.camera.fov = this._fov;
     this.camera.updateProjectionMatrix();
-    const dist = 8.6 + (boost ? 1.2 : 0);
+    const dist = cc.dist + (boost ? 1.4 : 0);
     const tx = p.x - fx * dist;
     const tz = p.z - fz * dist;
     const posK = 1 - Math.exp(-14 * dt);
     this.camPos.x += (tx - this.camPos.x) * posK;
     this.camPos.z += (tz - this.camPos.z) * posK;
-    this.camPos.y += (4.1 - this.camPos.y) * posK;
+    this.camPos.y += (cc.height - this.camPos.y) * posK;
     this._placeCamera(p, 1);
+    // Small rumble while boosting or rolling on the grass.
+    const rough = (boost ? 0.09 : 0) + (p.offroad && p.spd > 8 * this.S ? 0.06 : 0);
+    if (rough > 0) {
+      this.camera.position.x += (Math.random() - 0.5) * rough;
+      this.camera.position.y += (Math.random() - 0.5) * rough;
+    }
     this.track.updateSky(this.camera.position);
     for (let i = 0; i < this.karts.length; i++) this.sprites[i].update(this.karts[i], this.camera.position);
   }

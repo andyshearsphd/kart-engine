@@ -11,7 +11,8 @@ export const KART_CLASSES = {
 const HOP_TIME = 0.28;
 
 export class Kart {
-  constructor({ id, name = id, cls = 'medium', isPlayer = false } = {}) {
+  constructor({ id, name = id, cls = 'medium', isPlayer = false, speedScale = 1 } = {}) {
+    this.S = speedScale; // scales top speed, acceleration and speed thresholds
     this.id = id;
     this.name = name;
     this.clsName = cls;
@@ -106,14 +107,14 @@ export class Kart {
     if (this.wallHitFlag > 0) this.wallHitFlag = Math.max(0, this.wallHitFlag - dt);
 
     // Drift: hop into a slide while steering, hold it, release for a boost.
-    if (driftBtn && !this.drifting && this.spd > 12 && Math.abs(this.steerSm) > 0.25 && !this.offroad) {
+    if (driftBtn && !this.drifting && this.spd > 12 * this.S && Math.abs(this.steerSm) > 0.25 && !this.offroad) {
       this.drifting = true;
       this.driftDir = Math.sign(this.steerSm);
       this.driftT = 0;
       this.hop = HOP_TIME;
     }
     if (this.drifting) {
-      if (!driftBtn || this.spd < 8) {
+      if (!driftBtn || this.spd < 8 * this.S) {
         this._endDrift();
       } else {
         this.driftT += dt;
@@ -138,7 +139,8 @@ export class Kart {
       eff = this.driftDir * (t < 0 ? 0.45 + 0.4 * t : 0.45 + 0.55 * t);
     }
     const sp = Math.abs(this.spd);
-    const tr = c.turn * clamp(0.3 + sp / 10, 0, 1) * (1 - 0.18 * clamp(sp / c.max, 0, 1)) * (this.drifting ? 1.3 : 1);
+    const S = this.S;
+    const tr = c.turn * clamp(0.3 + sp / (10 * S), 0, 1) * (1 - 0.18 * clamp(sp / (c.max * S), 0, 1)) * (this.drifting ? 1.3 : 1);
     const rev = this.spd < -0.5 ? -1 : 1;
     this.psi -= eff * tr * dt * rev;
 
@@ -151,8 +153,8 @@ export class Kart {
     }
 
     // Speed.
-    let maxS = c.max * this.speedMul;
-    if (this.boostT > 0) maxS = c.max * this.speedMul * 1.38 * (this.offroad ? 0.85 : 1);
+    let maxS = c.max * S * this.speedMul;
+    if (this.boostT > 0) maxS = c.max * S * this.speedMul * 1.38 * (this.offroad ? 0.85 : 1);
     else if (this.offroad) maxS *= 0.55;
     const boosting = this.boostT > 0;
     if (this.boostT > 0) this.boostT = Math.max(0, this.boostT - dt);
@@ -160,17 +162,17 @@ export class Kart {
     if (gas) {
       if (this.spd < maxS) {
         const room = clamp(1 - this.spd / maxS, 0, 1);
-        this.spd = Math.min(maxS, this.spd + c.accel * (boosting ? 2.4 : 1) * (0.2 + 0.8 * room) * dt);
+        this.spd = Math.min(maxS, this.spd + c.accel * S * (boosting ? 2.4 : 1) * (0.2 + 0.8 * room) * dt);
       }
     } else if (brake) {
-      this.spd -= (this.spd > 0.5 ? 38 : 14) * dt;
-      this.spd = Math.max(-9, this.spd);
+      this.spd -= (this.spd > 0.5 ? 38 : 14) * S * dt;
+      this.spd = Math.max(-9 * S, this.spd);
     } else if (this.spd > 0) {
-      this.spd = Math.max(0, this.spd - (3 + this.spd * 0.06) * dt);
+      this.spd = Math.max(0, this.spd - (3 + this.spd * 0.06) * S * dt);
     } else {
       this.spd = Math.min(0, this.spd + 8 * dt);
     }
-    if (this.spd > maxS) this.spd = Math.max(maxS, this.spd - 22 * dt);
+    if (this.spd > maxS) this.spd = Math.max(maxS, this.spd - 22 * S * dt);
 
     // Move.
     this.x += (-Math.sin(this.theta) * this.spd + this.kx) * dt;
@@ -190,8 +192,8 @@ export class Kart {
       this.z -= track.nz[pr.i] * sgn * over;
       if (!this.wallContact) {
         this.spd *= 0.72;
-        this.kx = -track.nx[pr.i] * sgn * 7;
-        this.kz = -track.nz[pr.i] * sgn * 7;
+        this.kx = -track.nx[pr.i] * sgn * 7 * S;
+        this.kz = -track.nz[pr.i] * sgn * 7 * S;
         this.wallHitFlag = 0.25;
         this._endDrift(true);
       } else {
@@ -218,11 +220,11 @@ export class Kart {
     this.lastS = pf.s;
 
     // Stuck detection (gas held but not moving).
-    if (gas && Math.abs(this.spd) < 1.5) this.stuckT += dt;
+    if (gas && Math.abs(this.spd) < 1.5 * S) this.stuckT += dt;
     else this.stuckT = Math.max(0, this.stuckT - dt);
   }
 
   get kmh() {
-    return Math.round(Math.abs(this.spd) * 4);
+    return Math.round((Math.abs(this.spd) / this.S) * 4);
   }
 }
