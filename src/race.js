@@ -5,7 +5,8 @@ import { Kart } from './physics.js';
 import { CpuDriver } from './ai.js';
 import { KartSprite, Sparks } from './sprites.js';
 import { ItemSystem } from './items.js';
-import { clamp, wrapAngle, makeRng } from './util.js';
+import { SURFACES } from './surfaces.js';
+import { clamp, lerp, wrapAngle, makeRng } from './util.js';
 
 export const STEP = 1 / 60;
 
@@ -33,7 +34,7 @@ export class Race {
     entries.forEach((e, k) => {
       const kart = new Kart({ id: e.id, name: e.name, cls: e.cls, isPlayer: !!e.isPlayer, speedScale: this.S });
       const slot = track.gridSlot(k);
-      kart.place(slot.x, slot.z, slot.yaw, track);
+      kart.place(slot.x, slot.z, slot.yaw, track, slot.i);
       kart.frozen = true;
       kart.entry = e;
       this.karts.push(kart);
@@ -41,7 +42,7 @@ export class Race {
       sprite.addTo(this.scene);
       this.sprites.push(sprite);
       if (!e.isPlayer) {
-        this.drivers.set(kart, new CpuDriver({ skill: 0.9 + this.rng() * 0.03, lane: this.rng() * 1.2 - 0.6, seed: 10 + k }));
+        this.drivers.set(kart, new CpuDriver({ skill: 0.935 + this.rng() * 0.045, lane: this.rng() * 1.2 - 0.6, seed: 10 + k }));
       }
     });
     this.player = this.karts.find((k) => k.isPlayer) || this.karts[0];
@@ -50,6 +51,7 @@ export class Race {
     this.sparks.addTo(this.scene);
     this.items = items ? new ItemSystem(this, { aggro: itemAggro, seed: seed + 88 }) : null;
     this._prevItem = false;
+    this._gasFrom = null; // countdown time when the player pressed gas and held it
 
     this.phase = 'countdown'; // countdown, racing, finished
     this.countT = 3.2;
@@ -61,6 +63,7 @@ export class Race {
     this._pb = 0;
     this._camInit = false;
     this.camYaw = this.player.psi;
+    this.camSlope = 0;
     this.camPos = new THREE.Vector3();
     this._wrong = 0;
     this._snapCamera();
@@ -110,8 +113,11 @@ export class Race {
     const input = this.input.poll();
     if (this.phase === 'countdown') {
       this.countT -= dt;
+      if (!input.gas) this._gasFrom = null;
+      else if (this._gasFrom === null) this._gasFrom = this.countT;
       if (this.countT <= 0.2 && this.karts[0].frozen) {
         for (const k of this.karts) k.frozen = false;
+        this._launch();
         this.phase = 'racing';
         this.time = 0;
         this.events.push({ type: 'go' });
@@ -124,7 +130,7 @@ export class Race {
       let inp;
       if (kart.isPlayer && !kart.finished) inp = input;
       else if (kart.isPlayer && kart.finished) inp = this.autopilot.drive(kart, dt, this.track, this.karts);
-      else inp = this.drivers.get(kart).drive(kart, dt, this.track, this.karts);
+      else inp = this.drivers.get(kart).drive(kart, dt, this.track, this.karts, this.items);
       this._catchUp(kart);
       if (this.items && this.phase !== 'countdown') {
         if (kart.isPlayer && !kart.finished) {
@@ -153,15 +159,51 @@ export class Race {
         if (kart.drifting && !this._pd) this.events.push({ type: 'hop' });
         if (kart.drifting && kart.driftTier > this._pt) this.events.push({ type: 'tier', tier: kart.driftTier });
         if (kart.boostT > 0 && !(this._pb > 0)) this.events.push({ type: 'boost' });
+        if (kart.note === 'trick') this.events.push({ type: 'trick' });
+        if (kart.note === 'takeoff') this.events.push({ type: 'takeoff' });
+        if (kart.note === 'rescue') this.events.push({ type: 'rescue' });
+        if (kart.note === 'land' && kart.lastAirT > 0.12) {
+          this.events.push({ type: 'land', airT: kart.lastAirT, trick: kart.landTrick });
+          const d = SURFACES[kart.surface]?.dust || [0.9, 0.9, 0.95];
+          this.sparks.burst(kart, 12, d);
+        }
         this._pd = kart.drifting;
         this._pt = kart.drifting ? kart.driftTier : 0;
         this._pb = kart.boostT;
       }
+      kart.note = null;
     }
     this._collide();
     if (this.items && this.phase !== 'countdown') this.items.update(dt);
     this._wrongWay(dt);
+    this.sparks.dust(dt, this.karts, this.player);
     this.sparks.update(dt, this.player);
+  }
+
+  // Start boost. Press gas while the 1 is showing and hold it. The closer to GO, the bigger the
+  // boost. Holding gas since the 3 or the 2 floods the engine for a moment.
+  _launch() {
+    const S = this.S;
+    const p = this.player;
+    if (this._gasFrom !== null) {
+      const early = this._gasFrom - 0.2; // seconds before GO
+      let kind = 'stall';
+      if (early <= 0.45) kind = 'perfect';
+      else if (early <= 1.02) kind = 'good';
+      if (kind === 'stall') p.stallT = 0.6;
+      else {
+        p.boostT = kind === 'perfect' ? 1.3 : 0.7;
+        p.spd = p.cls.max * S * (kind === 'perfect' ? 0.5 : 0.3);
+      }
+      this.events.push({ type: 'launch', kind });
+    }
+    for (const k of this.karts) {
+      if (k.isPlayer) continue;
+      if (this.rng() < 0.35) {
+        k.boostT = 0.6;
+        k.spd = k.cls.max * S * 0.28;
+      }
+    }
   }
 
   // Gentle catch-up so the pack stays close without cheating hard.
@@ -172,7 +214,7 @@ export class Race {
     }
     const base = 1.0 * this.difficulty;
     const gap = this.player.dist - kart.dist; // positive when CPU is behind the player
-    kart.speedMul = base * (1 + clamp(gap * 0.6, -0.05, 0.08));
+    kart.speedMul = base * (1 + clamp(gap * 0.7, -0.05, 0.11));
   }
 
   _collide() {
@@ -183,6 +225,7 @@ export class Race {
         const B = ks[b];
         const dx = B.x - A.x;
         const dz = B.z - A.z;
+        if (Math.abs(A.y - B.y) > 2.2 || A.falling > 0 || B.falling > 0) continue;
         const min = A.radius + B.radius;
         const d2 = dx * dx + dz * dz;
         if (d2 >= min * min || d2 < 1e-6) continue;
@@ -232,15 +275,23 @@ export class Race {
     this.camYaw = p.psi;
     const fx = -Math.sin(this.camYaw);
     const fz = -Math.cos(this.camYaw);
-    this.camPos.set(p.x - fx * this.camCfg.dist, this.camCfg.height, p.z - fz * this.camCfg.dist);
+    this.camSlope = p.air ? 0 : this.track.slopeAt(p.hint >= 0 ? p.hint : 0);
+    this.camPos.set(p.x - fx * this.camCfg.dist, 0, p.z - fz * this.camCfg.dist);
+    this.camPos.y = this._cameraHeight(p);
     this._placeCamera(p, 1);
+  }
+
+  // Ride above the road behind the kart, so hills tilt the view without hiding the kart.
+  _cameraHeight(p) {
+    const behind = this.track.groundY(this.camPos.x, this.camPos.z, p.hint);
+    return Math.max(lerp(behind, p.y, 0.45) + this.camCfg.height, behind + 1.5);
   }
 
   _placeCamera(p, dtScale) {
     this.camera.position.copy(this.camPos);
     const fx = -Math.sin(this.camYaw);
     const fz = -Math.cos(this.camYaw);
-    this.camera.lookAt(p.x + fx * 6, 1.6, p.z + fz * 6);
+    this.camera.lookAt(p.x + fx * 6, p.y + 1.6 + this.camSlope * 6, p.z + fz * 6);
   }
 
   updateVisuals(dt = STEP) {
@@ -262,20 +313,36 @@ export class Race {
     const posK = 1 - Math.exp(-14 * dt);
     this.camPos.x += (tx - this.camPos.x) * posK;
     this.camPos.z += (tz - this.camPos.z) * posK;
-    this.camPos.y += (cc.height - this.camPos.y) * posK;
+    this.camPos.y += (this._cameraHeight(p) - this.camPos.y) * (1 - Math.exp(-11 * dt));
+    const i = p.hint >= 0 ? p.hint : 0;
+    const back = Math.cos(wrapAngle(p.psi - this.track.yawAt(i))) < 0 ? -1 : 1;
+    const want = p.air || this.track.onRamp[i] ? this.camSlope * 0.96 : this.track.slopeAt(i) * back;
+    this.camSlope += (clamp(want, -0.45, 0.45) - this.camSlope) * (1 - Math.exp(-5 * dt));
     this._placeCamera(p, 1);
     // Small rumble while boosting or rolling on the grass.
-    const rough = (boost ? 0.09 : 0) + (p.offroad && p.spd > 8 * this.S ? 0.06 : 0);
+    const rough = (boost ? 0.09 : 0) + (p.spd > 8 * this.S && !p.air ? (p.offroad ? 0.06 : SURFACES[p.surface]?.rough || 0) : 0);
     if (rough > 0) {
       this.camera.position.x += (Math.random() - 0.5) * rough;
       this.camera.position.y += (Math.random() - 0.5) * rough;
     }
     this.track.updateSky(this.camera.position);
-    for (let i = 0; i < this.karts.length; i++) this.sprites[i].update(this.karts[i], this.camera.position);
+    this.track.tick(dt);
+    this._drawKarts();
+  }
+
+  _drawKarts() {
+    const t = this.track;
+    this.karts.forEach((k, n) => {
+      const i = k.hint >= 0 ? k.hint : 0;
+      const ground = k.air ? t.heightAt(i, k._fr || 0, k.lat) : k.y;
+      // Lean with the bank, as seen from behind or in front.
+      const facing = Math.cos(wrapAngle(this.camYaw - t.yawAt(i)));
+      this.sprites[n].update(k, this.camera.position, ground, Math.atan(t.bank[i]) * facing);
+    });
   }
 
   // Slow orbit around the start grid, for title and menu backgrounds.
-  attractCamera(t, radius = 30, height = 9) {
+  attractCamera(t, radius = 30, height = 9, dt = STEP) {
     const tr = this.track;
     const i = (tr.N - Math.round(14 / tr.ds)) % tr.N;
     const cx = tr.px[i];
@@ -283,10 +350,13 @@ export class Race {
     const a = t * 0.22 + 0.6;
     this.camera.fov = 56;
     this.camera.updateProjectionMatrix();
-    this.camera.position.set(cx + Math.cos(a) * radius, height, cz + Math.sin(a) * radius);
-    this.camera.lookAt(cx, 1.8, cz);
+    const y = tr.py[i];
+    this.camera.position.set(cx + Math.cos(a) * radius, y + height, cz + Math.sin(a) * radius);
+    this.camera.lookAt(cx, y + 1.8, cz);
+    this.camYaw = this.player.psi;
     tr.updateSky(this.camera.position);
-    for (let k = 0; k < this.karts.length; k++) this.sprites[k].update(this.karts[k], this.camera.position);
+    tr.tick(dt);
+    this._drawKarts();
   }
 
   render() {

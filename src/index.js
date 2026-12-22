@@ -1,6 +1,11 @@
 export { LowResRenderer } from './renderer.js';
 export { Track } from './track.js';
-export { Kart, KART_CLASSES } from './physics.js';
+export { TrackData } from './trackdata.js';
+export { SURFACES, SURFACE_NAMES, surfaceFromWord } from './surfaces.js';
+export { readGeoFile } from './geofile.js';
+export { importTrack, trackToKml } from './import.js';
+export { checkTrack, measureTrack, robotRace } from './check.js';
+export { Kart, KART_CLASSES, DRIFT_TIERS } from './physics.js';
 export { CpuDriver } from './ai.js';
 export { SpriteBaker, KartSprite, Sparks } from './sprites.js';
 export { Input } from './input.js';

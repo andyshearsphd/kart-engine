@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:kml="http://www.opengis.net/kml/2.2" xmlns:atom="http://www.w3.org/2005/Atom">
+<Document>
+	<name>Open</name>
+	<StyleMap id="m_ylw-pushpin"><Pair><key>normal</key><styleUrl>#s</styleUrl></Pair></StyleMap>
+	<Folder>
+		<name>Open</name>
+		<open>1</open>
+		<Placemark>
+			<name>River road</name>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<LineString>
+				<tessellate>1</tessellate>
+				<coordinates>
+					-85.3865000,40.1937000,0 -85.3829720,40.1941523,0 -85.3794440,40.1937000,0 -85.3768568,40.1956902,0 -85.3782680,40.1980423,0 -85.3820312,40.1982232,0 
+				</coordinates>
+			</LineString>
+		</Placemark>
+	</Folder>
+</Document>
+</kml>

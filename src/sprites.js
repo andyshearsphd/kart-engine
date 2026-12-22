@@ -3,6 +3,7 @@
 // startup from 16 angles into a sprite sheet, then shown as a billboard in the race.
 import * as THREE from 'three';
 import { TAU, wrapAngle, makeRng } from './util.js';
+import { SURFACES } from './surfaces.js';
 
 const PITCH = (20 * Math.PI) / 180;
 const VIEW_HALF = 2.7; // half height of the baked view, in world units
@@ -107,12 +108,13 @@ export class KartSprite {
     scene.remove(this.shadow);
   }
 
-  update(kart, camPos) {
+  /** groundY is the road height under the kart, for the shadow. roll tilts it on banked road. */
+  update(kart, camPos, groundY = 0, roll = 0) {
     const a = this.atlas;
     const dx = kart.x - camPos.x;
     const dz = kart.z - camPos.z;
     const phi = Math.atan2(-dx, -dz);
-    const rel = wrapAngle(kart.psi + (kart.spinAng || 0) - phi);
+    const rel = wrapAngle(kart.psi + (kart.spinAng || 0) + (kart.trickA || 0) - phi);
     let f = Math.round(rel / (TAU / a.frames));
     f = ((f % a.frames) + a.frames) % a.frames;
     const col = f % a.cols;
@@ -120,14 +122,16 @@ export class KartSprite {
     this.tex.offset.set(col / a.cols, 1 - (row + 1) / a.rows);
     const flat = kart.flatT > 0 ? 0.42 : 1;
     this.mesh.scale.set(flat < 1 ? 1.25 : 1, flat, 1);
-    this.mesh.position.set(kart.x, kart.hopY + this.yOff - (1 - flat) * VIEW_HALF * 0.78, kart.z);
+    this.mesh.position.set(kart.x, kart.y + kart.hopY + this.yOff - (1 - flat) * VIEW_HALF * 0.78, kart.z);
     // Blink while recovering from a hit, gold while the Golden Hippo is active.
     const blink = kart.invulnT > 0 && !(kart.goldenT > 0) && Math.floor(performance.now() / 70) % 2 === 0;
     this.mesh.visible = !blink;
     this.mesh.material.color.set(kart.goldenT > 0 ? 0xffe27a : 0xffffff);
     this.mesh.rotation.y = Math.atan2(camPos.x - kart.x, camPos.z - kart.z);
-    this.shadow.position.set(kart.x, 0.12, kart.z);
-    const s = 1 - kart.hopY * 0.12;
+    this.mesh.rotation.z = kart.air ? 0 : roll;
+    this.shadow.visible = !(kart.falling > 0);
+    this.shadow.position.set(kart.x, groundY + 0.14, kart.z);
+    const s = Math.max(0.45, 1 - (kart.hopY + kart.y - groundY) * 0.12);
     this.shadow.scale.set(1.45 * s, 1.9 * s, 1);
     this.shadow.rotation.z = kart.psi;
   }
@@ -135,12 +139,13 @@ export class KartSprite {
 
 // Drift sparks and boost flames, as a small pool of colored points.
 export class Sparks {
-  constructor(max = 48) {
+  constructor(max = 140) {
     this.max = max;
     this.pos = new Float32Array(max * 3);
     this.col = new Float32Array(max * 3);
     this.vel = new Float32Array(max * 3);
     this.life = new Float32Array(max);
+    this.floor = new Float32Array(max);
     this.next = 0;
     this.acc = 0;
     this.rng = makeRng(31);
@@ -152,20 +157,47 @@ export class Sparks {
       new THREE.PointsMaterial({ size: 5, sizeAttenuation: false, vertexColors: true, fog: false, depthWrite: false })
     );
     this.points.frustumCulled = false;
-    for (let i = 0; i < max; i++) this.pos[i * 3 + 1] = -100;
+    for (let i = 0; i < max; i++) this.pos[i * 3 + 1] = -900;
   }
 
   addTo(scene) {
     scene.add(this.points);
   }
 
-  _spawn(x, y, z, vx, vy, vz, r, g, b) {
+  _spawn(x, y, z, vx, vy, vz, r, g, b, floor = 0) {
     const i = this.next;
     this.next = (this.next + 1) % this.max;
     this.pos.set([x, y, z], i * 3);
     this.vel.set([vx, vy, vz], i * 3);
     this.col.set([r, g, b], i * 3);
     this.life[i] = 0.35 + this.rng() * 0.15;
+    this.floor[i] = floor + 0.1;
+  }
+
+  /** Dust behind every kart near the player on loose ground, or a burst on landing. */
+  dust(dt, karts, player) {
+    const r = this.rng;
+    for (const k of karts) {
+      if (k.air || k.falling > 0) continue;
+      const c = SURFACES[k.offroad ? 'grass' : k.surface]?.dust;
+      if (!c || Math.abs(k.spd) < 10 * k.S) continue;
+      if (Math.abs(k.x - player.x) + Math.abs(k.z - player.z) > 70) continue;
+      if (r() > dt * (k.isPlayer ? 34 : 14)) continue;
+      const side = r() > 0.5 ? 1 : -1;
+      const sh = 0.85 + r() * 0.2;
+      this._spawn(
+        k.x + Math.sin(k.psi) * 1.6 + Math.cos(k.psi) * 0.9 * side, k.y + 0.3, k.z + Math.cos(k.psi) * 1.6 - Math.sin(k.psi) * 0.9 * side,
+        (r() - 0.5) * 6, 3 + r() * 4, (r() - 0.5) * 6, c[0] * sh, c[1] * sh, c[2] * sh, k.y
+      );
+    }
+  }
+
+  burst(kart, n, color) {
+    const r = this.rng;
+    for (let i = 0; i < n; i++) {
+      const a = r() * TAU;
+      this._spawn(kart.x + Math.cos(a), kart.y + 0.3, kart.z + Math.sin(a), Math.cos(a) * 7, 3 + r() * 4, Math.sin(a) * 7, color[0], color[1], color[2], kart.y);
+    }
   }
 
   update(dt, kart) {
@@ -181,12 +213,13 @@ export class Sparks {
         if (kart.boostT > 0) c = [1, 0.55, 0.12];
         else if (kart.driftTier === 1) c = [0.3, 0.65, 1];
         else if (kart.driftTier === 2) c = [1, 0.55, 0.12];
-        this._spawn(kart.x + bx, 0.35 + kart.hopY, kart.z + bz, (r() - 0.5) * 5 + Math.cos(kart.psi) * side * 2, 2 + r() * 3, (r() - 0.5) * 5 - Math.sin(kart.psi) * side * 2, c[0], c[1], c[2]);
+        else if (kart.driftTier >= 3) c = [0.85, 0.35, 1];
+        this._spawn(kart.x + bx, kart.y + 0.35 + kart.hopY, kart.z + bz, (r() - 0.5) * 5 + Math.cos(kart.psi) * side * 2, 2 + r() * 3, (r() - 0.5) * 5 - Math.sin(kart.psi) * side * 2, c[0], c[1], c[2], kart.y);
       }
     }
     for (let i = 0; i < this.max; i++) {
       if (this.life[i] <= 0) {
-        this.pos[i * 3 + 1] = -100;
+        this.pos[i * 3 + 1] = -900;
         continue;
       }
       this.life[i] -= dt;
@@ -194,7 +227,7 @@ export class Sparks {
       this.pos[i * 3] += this.vel[i * 3] * dt;
       this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * dt;
       this.pos[i * 3 + 2] += this.vel[i * 3 + 2] * dt;
-      if (this.pos[i * 3 + 1] < 0.1) this.pos[i * 3 + 1] = 0.1;
+      if (this.pos[i * 3 + 1] < this.floor[i]) this.pos[i * 3 + 1] = this.floor[i];
     }
     this.points.geometry.attributes.position.needsUpdate = true;
     this.points.geometry.attributes.color.needsUpdate = true;

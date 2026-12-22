@@ -215,6 +215,9 @@ function iconTexture(name, size = 64) {
   return t;
 }
 
+// Same height, give or take: keeps bridges and big jumps from triggering things below.
+const level = (k, o, tol = 2.2) => Math.abs(k.y - o.y) < tol;
+
 // ---------- the item system ----------
 
 export class ItemSystem {
@@ -257,20 +260,20 @@ export class ItemSystem {
 
   _at(f, lat) {
     const tr = this.track;
-    const i = Math.round(((f % 1) + 1) % 1 * tr.N) % tr.N;
-    return { i, x: tr.px[i] + tr.nx[i] * lat, z: tr.pz[i] + tr.nz[i] * lat, yaw: tr.yawAt(i) };
+    return tr.at(f, lat);
   }
 
   // ---------- world objects ----------
 
   _buildWorld(def) {
+    // Each entry is a lap fraction, or { f, lat } with lat from -1 (left edge) to 1 (right edge).
+    // Hazards also take type: 'oil' or 'cones'. Anything the track leaves out is placed for it.
     const tr = this.track;
-    const hw = tr.halfW;
     const rng = this.rng;
-    const boxFr = def.boxes ?? [0.1, 0.28, 0.46, 0.64, 0.82];
-    const padFr = def.pads ?? [0.19, 0.37, 0.55, 0.73, 0.9];
-    const coinFr = def.coins ?? [0.15, 0.33, 0.51, 0.69, 0.87];
-    const hazFr = def.hazards ?? [0.24, 0.42, 0.6, 0.78];
+    const auto = tr.autoItems();
+    const spot = (e) => (typeof e === 'number' ? { f: e } : e);
+    const list = (key) => (def[key] ?? auto[key]).map(spot);
+    const hwAt = (f) => tr.hw[tr.at(f).i];
 
     // Item boxes: a row of three across the road.
     const boxGeo = new THREE.BoxGeometry(1.7, 1.7, 1.7);
@@ -290,13 +293,13 @@ export class ItemSystem {
       ctx.fillText('?', 32, 36);
     }, {});
     const boxMat = new THREE.MeshBasicMaterial({ map: boxTex });
-    for (const f of boxFr) {
+    for (const { f } of list('boxes')) {
       for (const k of [-1, 0, 1]) {
-        const p = this._at(f, k * hw * 0.5);
+        const p = this._at(f, k * hwAt(f) * 0.5);
         const mesh = new THREE.Mesh(boxGeo, boxMat);
-        mesh.position.set(p.x, 1.6, p.z);
+        mesh.position.set(p.x, p.y + 1.6, p.z);
         this.scene.add(mesh);
-        this.boxes.push({ x: p.x, z: p.z, mesh, back: 0, phase: rng() * 6 });
+        this.boxes.push({ x: p.x, y: p.y, z: p.z, mesh, back: 0, phase: rng() * 6 });
       }
     }
 
@@ -322,29 +325,28 @@ export class ItemSystem {
       ctx.strokeRect(2, 2, 60, 92);
     }, {});
     const padGeo = new THREE.PlaneGeometry(6.2, 11);
+    padGeo.rotateX(-Math.PI / 2);
     const padMat = new THREE.MeshBasicMaterial({ map: padTex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-    padFr.forEach((f, n) => {
-      const lat = (n % 2 ? -1 : 1) * hw * 0.32;
+    list('pads').forEach(({ f, lat: side }, n) => {
+      const lat = (side ?? (n % 2 ? -0.32 : 0.32)) * hwAt(f);
       const p = this._at(f, lat);
       const mesh = new THREE.Mesh(padGeo, padMat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.rotation.z = p.yaw;
-      mesh.position.set(p.x, 0.1, p.z);
+      tr.pose(mesh, p.i, lat, 0.12);
       this.scene.add(mesh);
-      this.pads.push({ x: p.x, z: p.z, mesh, r: 4.6 });
+      this.pads.push({ lat, x: p.x, y: p.y, z: p.z, mesh, r: 4.6 });
     });
 
     // Coins: short wavy lines.
     const coinMat = this._spriteMat('coin');
-    coinFr.forEach((f, n) => {
+    list('coins').forEach(({ f, lat: side }, n) => {
       for (let k = 0; k < 6; k++) {
-        const lat = Math.sin(k * 0.7 + n * 1.7) * hw * 0.45;
+        const lat = (side ?? Math.sin(k * 0.7 + n * 1.7) * 0.45) * hwAt(f);
         const p = this._at(f + k * 5 / tr.length, lat);
         const spr = new THREE.Sprite(coinMat);
         spr.scale.set(1.5, 1.5, 1);
-        spr.position.set(p.x, 1.3, p.z);
+        spr.position.set(p.x, p.y + 1.3, p.z);
         this.scene.add(spr);
-        this.coins.push({ x: p.x, z: p.z, spr, back: 0, phase: k });
+        this.coins.push({ x: p.x, y: p.y, z: p.z, spr, back: 0, phase: k });
       }
     });
 
@@ -363,6 +365,7 @@ export class ItemSystem {
     }, {});
     const oilMat = new THREE.MeshBasicMaterial({ map: oilTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
     const oilGeo = new THREE.PlaneGeometry(5.2, 5.2);
+    oilGeo.rotateX(-Math.PI / 2);
     const coneTex = canvasTexture(32, 64, (ctx) => {
       ctx.fillStyle = '#ff7a1a';
       ctx.fillRect(0, 0, 32, 64);
@@ -372,23 +375,23 @@ export class ItemSystem {
     }, {});
     const coneGeo = new THREE.ConeGeometry(0.85, 1.7, 10);
     const coneMat = new THREE.MeshBasicMaterial({ map: coneTex });
-    hazFr.forEach((f, n) => {
-      if (n % 2 === 0) {
-        const p = this._at(f, (rng() - 0.5) * hw * 1.1);
+    list('hazards').forEach(({ f, type, lat: at }, n) => {
+      const hw = hwAt(f);
+      if ((type ?? (n % 2 ? 'cones' : 'oil')) === 'oil') {
+        const lat = (at ?? (rng() - 0.5) * 1.1) * hw;
+        const p = this._at(f, lat);
         const mesh = new THREE.Mesh(oilGeo, oilMat);
-        mesh.rotation.x = -Math.PI / 2;
-        mesh.rotation.z = rng() * 6;
-        mesh.position.set(p.x, 0.09, p.z);
+        tr.pose(mesh, p.i, lat, 0.1);
         this.scene.add(mesh);
-        this.hazards.push({ type: 'oil', x: p.x, z: p.z, r: 2.4, mesh, back: 0 });
+        this.hazards.push({ type: 'oil', x: p.x, y: p.y, z: p.z, r: 2.4, mesh, back: 0 });
       } else {
-        const side = rng() < 0.5 ? -1 : 1;
+        const side = at ? Math.sign(at) : rng() < 0.5 ? -1 : 1;
         for (let k = 0; k < 3; k++) {
           const p = this._at(f + k * 4 / tr.length, side * (hw * 0.55 - k * 1.4));
           const mesh = new THREE.Mesh(coneGeo, coneMat);
-          mesh.position.set(p.x, 0.85, p.z);
+          mesh.position.set(p.x, p.y + 0.85, p.z);
           this.scene.add(mesh);
-          this.hazards.push({ type: 'cone', x: p.x, z: p.z, r: 1.5, mesh, back: 0 });
+          this.hazards.push({ type: 'cone', x: p.x, y: p.y, z: p.z, r: 1.5, mesh, back: 0 });
         }
       }
     });
@@ -465,10 +468,12 @@ export class ItemSystem {
         const px = kart.x - fx * 3.4;
         const pz = kart.z - fz * 3.4;
         const mesh = new THREE.Mesh(this._holeGeo(), this._holeMat());
-        mesh.rotation.x = -Math.PI / 2;
-        mesh.position.set(px, 0.11, pz);
+        const pr = this.track.project(px, pz, kart.hint);
+        this.track.pose(mesh, pr.i, pr.lat, 0);
+        const py = this.track.heightAt(pr.i, pr.fr, pr.lat);
+        mesh.position.set(px, py + 0.13, pz);
         this.scene.add(mesh);
-        this.holes.push({ x: px, z: pz, owner: kart, age: 0, mesh });
+        this.holes.push({ x: px, y: py, z: pz, owner: kart, age: 0, mesh });
         ev('item-use');
         consume();
         break;
@@ -497,7 +502,10 @@ export class ItemSystem {
   }
 
   _holeGeo() {
-    if (!this._hg) this._hg = new THREE.CircleGeometry(1.7, 16);
+    if (!this._hg) {
+      this._hg = new THREE.CircleGeometry(1.7, 16);
+      this._hg.rotateX(-Math.PI / 2);
+    }
     return this._hg;
   }
 
@@ -522,9 +530,10 @@ export class ItemSystem {
     sp.scale.set(2.2, 2.2, 1);
     const x = owner.x + dx * 3;
     const z = owner.z + dz * 3;
-    sp.position.set(x, 1.2, z);
+    const y = this.track.groundY(x, z, owner.hint);
+    sp.position.set(x, y + 1.2, z);
     this.scene.add(sp);
-    const shot = { type, x, z, vx: dx * speed, vz: dz * speed, owner, spr: sp, age: 0, bounces: 0, hint: owner.hint, target: null, lat: 0, i: owner.hint, speed };
+    const shot = { type, x, y, z, vx: dx * speed, vz: dz * speed, owner, spr: sp, age: 0, bounces: 0, hint: owner.hint, target: null, lat: 0, i: owner.hint, speed };
     if (type === 'notice') {
       // Aim at the kart one place ahead. In first place it just runs down the road.
       const rank = this.race.ranking();
@@ -543,7 +552,7 @@ export class ItemSystem {
     const mat = new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(kart.x, 0.5, kart.z);
+    mesh.position.set(kart.x, kart.y + 0.5, kart.z);
     this.scene.add(mesh);
     this.fx.push({ mesh, geo, mat, age: 0, owner: kart });
     const R = 13;
@@ -587,7 +596,7 @@ export class ItemSystem {
    * (recovering, golden, or a shield jar took the hit).
    */
   _hit(kart, kind, by = null) {
-    if (kart.finished || kart.invulnT > 0 || kart.goldenT > 0 || kart.spinT > 0 || kart.flatT > 0) return false;
+    if (kart.finished || kart.falling > 0 || kart.invulnT > 0 || kart.goldenT > 0 || kart.spinT > 0 || kart.flatT > 0) return false;
     if (kart.item === 'jar3' && kart.itemCount > 0) {
       kart.itemCount--;
       if (kart.itemCount <= 0) kart.item = null;
@@ -641,9 +650,9 @@ export class ItemSystem {
       } else {
         b.mesh.rotation.y += dt * 2.2;
         b.mesh.rotation.x = 0.35;
-        b.mesh.position.y = 1.6 + Math.sin(this.t * 2.6 + b.phase) * 0.3;
+        b.mesh.position.y = b.y + 1.6 + Math.sin(this.t * 2.6 + b.phase) * 0.3;
         for (const k of karts) {
-          if (k.item || k.itemRollT > 0 || k.finished) continue;
+          if (k.item || k.itemRollT > 0 || k.finished || !level(k, b, 3.4)) continue;
           const dx = k.x - b.x;
           const dz = k.z - b.z;
           if (dx * dx + dz * dz < 2.7 * 2.7) {
@@ -662,7 +671,7 @@ export class ItemSystem {
       for (const k of karts) {
         const dx = k.x - p.x;
         const dz = k.z - p.z;
-        if (dx * dx + dz * dz < p.r * p.r && !(k.padT > 0)) {
+        if (dx * dx + dz * dz < p.r * p.r && !(k.padT > 0) && !k.air && level(k, p)) {
           k.padT = 0.8;
           k.boostT = Math.max(k.boostT, 1.0);
           k.spd = Math.max(k.spd, k.cls.max * this.S * 0.85);
@@ -679,10 +688,10 @@ export class ItemSystem {
         c.spr.visible = c.back <= 0;
         continue;
       }
-      c.spr.position.y = 1.3 + Math.sin(this.t * 3 + c.phase) * 0.18;
+      c.spr.position.y = c.y + 1.3 + Math.sin(this.t * 3 + c.phase) * 0.18;
       c.spr.scale.x = 1.5 * (0.35 + 0.65 * Math.abs(Math.cos(this.t * 3.2 + c.phase)));
       for (const k of karts) {
-        if (k.coins >= 10 || k.finished) continue;
+        if (k.coins >= 10 || k.finished || !level(k, c, 3.4)) continue;
         const dx = k.x - c.x;
         const dz = k.z - c.z;
         if (dx * dx + dz * dz < 2.2 * 2.2) {
@@ -705,7 +714,7 @@ export class ItemSystem {
       const k = this.race.player;
       const dx = k.x - h.x;
       const dz = k.z - h.z;
-      if (dx * dx + dz * dz < h.r * h.r) {
+      if (dx * dx + dz * dz < h.r * h.r && !k.air && level(k, h)) {
         if (h.type === 'oil') {
           if (this._hit(k, 'spin')) k.spinT = 0.8;
         } else if (!k.finished) {
@@ -725,7 +734,7 @@ export class ItemSystem {
         continue;
       }
       for (const k of karts) {
-        if (h.age < 0.7 && k === h.owner) continue;
+        if ((h.age < 0.7 && k === h.owner) || k.air || !level(k, h)) continue;
         const dx = k.x - h.x;
         const dz = k.z - h.z;
         if (dx * dx + dz * dz < 2.3 * 2.3) {
@@ -745,9 +754,9 @@ export class ItemSystem {
       }
       if (s.type === 'jar') this._moveJar(s, dt);
       else this._moveNotice(s, dt);
-      s.spr.position.set(s.x, 1.2 + Math.abs(Math.sin(s.age * 9)) * (s.type === 'jar' ? 0.5 : 0.1), s.z);
+      s.spr.position.set(s.x, s.y + 1.2 + Math.abs(Math.sin(s.age * 9)) * (s.type === 'jar' ? 0.5 : 0.1), s.z);
       for (const k of karts) {
-        if (k === s.owner && s.age < 0.6) continue;
+        if ((k === s.owner && s.age < 0.6) || !level(k, s, 2.8)) continue;
         const dx = k.x - s.x;
         const dz = k.z - s.z;
         if (dx * dx + dz * dz < 2.3 * 2.3) {
@@ -766,7 +775,7 @@ export class ItemSystem {
       const r = 1 + f.age * 28;
       f.mesh.scale.set(r, r, 1);
       f.mat.opacity = Math.max(0, 0.9 - f.age * 2.2);
-      f.mesh.position.set(f.owner.x, 0.5, f.owner.z);
+      f.mesh.position.set(f.owner.x, f.owner.y + 0.5, f.owner.z);
       if (f.age > 0.4) {
         this.scene.remove(f.mesh);
         f.geo.dispose();
@@ -784,7 +793,8 @@ export class ItemSystem {
     s.z += s.vz * dt;
     const pr = tr.project(s.x, s.z, s.hint);
     s.hint = pr.i;
-    const lim = tr.wallLat - 1.4;
+    s.y = tr.heightAt(pr.i, pr.fr, pr.lat);
+    const lim = tr.wallAt(pr.i) - 1.4;
     if (Math.abs(pr.lat) > lim) {
       const sg = Math.sign(pr.lat);
       const nx = tr.nx[pr.i] * sg;
@@ -809,7 +819,7 @@ export class ItemSystem {
     const i = Math.floor(s.fi) % N;
     s.i = i;
     if (s.target) {
-      const want = clamp(s.target.lat, -tr.halfW, tr.halfW);
+      const want = clamp(s.target.lat, -tr.hw[i], tr.hw[i]);
       const k = 1 - Math.exp(-3 * dt);
       s.lat += (want - s.lat) * k;
       // Close the gap: the notice runs faster when far behind its target.
@@ -818,6 +828,7 @@ export class ItemSystem {
     }
     s.x = tr.px[i] + tr.nx[i] * s.lat;
     s.z = tr.pz[i] + tr.nz[i] * s.lat;
+    s.y = tr.heightAt(i, 0, s.lat);
   }
 
   _orbit(dt) {
@@ -838,7 +849,7 @@ export class ItemSystem {
       while (list.length > have) this.scene.remove(list.pop());
       list.forEach((sp, n) => {
         const a = this.t * 4.5 + (n / Math.max(1, have)) * Math.PI * 2;
-        sp.position.set(k.x + Math.cos(a) * 2.5, 1.2 + (k.hopY || 0), k.z + Math.sin(a) * 2.5);
+        sp.position.set(k.x + Math.cos(a) * 2.5, k.y + 1.2 + (k.hopY || 0), k.z + Math.sin(a) * 2.5);
       });
     }
   }

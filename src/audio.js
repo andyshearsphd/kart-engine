@@ -264,7 +264,10 @@ export class Sfx {
     }
     if (!kart.braking) this._brakeT = 0;
 
-    const rough = kart.offroad && frac > 0.1 ? 0.028 * Math.min(1, frac * 1.5) : 0;
+    // Loose ground hisses under the tires. Quiet, and silent in the air.
+    const loose = { dirt: 0.6, gravel: 0.9, sand: 0.6, mud: 0.7, grass: 0.8, water: 0.9, brick: 0.35, wood: 0.35 };
+    const kind = kart.offroad ? 1 : loose[kart.surface] || 0;
+    const rough = !kart.air && frac > 0.1 ? 0.028 * kind * Math.min(1, frac * 1.5) : 0;
     e.rg.gain.setTargetAtTime(rough, t, 0.06);
   }
 
@@ -324,8 +327,28 @@ export class Sfx {
       case 'hop':
         this._tone(380, 0.09, 'square', 0.1, 760);
         break;
+      case 'launch':
+        this._burst(0.5, 300, 4600, 0.24, 'bandpass');
+        this._tone(200, 0.5, 'sawtooth', 0.12, arg === 'perfect' ? 1100 : 700);
+        break;
+      case 'stall':
+        for (const d of [0, 0.13, 0.26]) this._tone(110, 0.1, 'sawtooth', 0.2, 55, d);
+        this._burst(0.4, 500, 120, 0.2);
+        break;
+      case 'takeoff':
+        this._burst(0.35, 500, 1800, 0.1, 'bandpass');
+        break;
+      case 'trick':
+        [660, 880, 1175, 1568].forEach((f, i) => this._tone(f, 0.09, 'triangle', 0.14, null, i * 0.045));
+        break;
+      case 'land':
+        this._burst(0.14, 700, 90, Math.min(0.34, 0.14 + (arg || 0) * 0.2));
+        this._tone(120, 0.12, 'sine', 0.24, 55);
+        break;
       case 'tier':
-        if (arg === 2) {
+        if (arg >= 3) {
+          [1175, 1568, 2093].forEach((f, i) => this._tone(f, 0.12, 'triangle', 0.16, null, i * 0.07));
+        } else if (arg === 2) {
           this._tone(1175, 0.1, 'triangle', 0.16);
           this._tone(1568, 0.14, 'triangle', 0.16, null, 0.09);
         } else {

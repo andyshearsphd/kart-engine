@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:kml="http://www.opengis.net/kml/2.2" xmlns:atom="http://www.w3.org/2005/Atom">
+<Document>
+	<name>Lake loop</name>
+	<StyleMap id="m_ylw-pushpin"><Pair><key>normal</key><styleUrl>#s</styleUrl></Pair></StyleMap>
+	<Folder>
+		<name>Lake loop</name>
+		<open>1</open>
+<Placemark><name>Reservoir</name><Polygon><outerBoundaryIs><LinearRing><coordinates>-85.3865000,40.1937000,0 -85.3806200,40.1933381,0 -85.3780328,40.1955093,0 -85.3806200,40.1974995,0 -85.3850888,40.1971377,0 -85.3872056,40.1953284,0 -85.3865000,40.1937000,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+	</Folder>
+</Document>
+</kml>

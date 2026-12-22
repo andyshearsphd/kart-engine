@@ -1,7 +1,9 @@
-// Track: a closed centerline path with a width. Everything else (road mesh, walls,
-// props, start grid, progress and lap tracking) is derived from the path data.
+// Track scenery: turns the numbers in trackdata.js into road, curbs, walls, hills, trees and
+// signs. A game can add its own landmarks with def.decorate (see buildScene).
 import * as THREE from 'three';
-import { canvasTexture, clamp, makeRng } from './util.js';
+import { canvasTexture, lerp, makeRng, mod, smoothstep } from './util.js';
+import { TrackData } from './trackdata.js';
+import { SURFACES } from './surfaces.js';
 
 const DEFAULT_THEME = {
   fog: 0xcfe8ff,
@@ -9,156 +11,105 @@ const DEFAULT_THEME = {
   fogFar: 430,
   skyTop: '#2f86ff',
   skyBottom: '#cfe8ff',
-  road: '#8f9bab',
+  road: null, // overrides the asphalt color
   roadLine: '#fdfdfd',
   centerLine: '#ffd23f',
   curbA: '#e53935',
   curbB: '#ffffff',
+  wall: 'block', // block, hay, fence or tires
   wallA: '#8e44ad',
   wallB: '#ffffff',
   grassA: '#58d65f',
   grassB: '#4cc653',
   bannerBg: '#8e44ad',
   bannerText: '#ffffff',
+  postColors: [0xffd23f, 0xffffff, 0x8e44ad],
 };
 
-export class Track {
-  /**
-   * def = {
-   *   name, points: [[x, z], ...] (closed loop, in order of travel),
-   *   halfWidth (units), laps, samples, seed, trees, bannerText, theme: {...}
-   * }
-   */
+const speckle = (ctx, w, h, seed, n, light = 0.1, dark = 0.1) => {
+  const rng = makeRng(seed);
+  for (let k = 0; k < n; k++) {
+    ctx.fillStyle = rng() > 0.5 ? `rgba(255,255,255,${light})` : `rgba(0,0,0,${dark})`;
+    ctx.fillRect(Math.floor(rng() * w), Math.floor(rng() * h), 2, 2);
+  }
+};
+
+export class Track extends TrackData {
   constructor(def) {
-    this.def = def;
-    this.name = def.name || 'Track';
-    this.halfW = def.halfWidth ?? 8;
-    this.curbW = 1.4;
-    this.shoulder = 4.5; // grass between curb and wall
-    this.wallLat = this.halfW + this.curbW + this.shoulder;
-    this.laps = def.laps ?? 3;
+    super(def);
     this.theme = { ...DEFAULT_THEME, ...(def.theme || {}) };
-    this._sample(def);
   }
 
-  _sample(def) {
-    const pts = def.points.map((p) => new THREE.Vector3(p[0], 0, p[1]));
-    const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
-    const N = def.samples ?? 720;
-    const sp = curve.getSpacedPoints(N); // N + 1 points, last equals first
-    this.N = N;
-    this.px = new Float32Array(N);
-    this.pz = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      this.px[i] = sp[i].x;
-      this.pz[i] = sp[i].z;
-    }
-    let len = 0;
-    for (let i = 0; i < N; i++) {
-      const j = (i + 1) % N;
-      len += Math.hypot(this.px[j] - this.px[i], this.pz[j] - this.pz[i]);
-    }
-    this.length = len;
-    this.ds = len / N;
-    this.tx = new Float32Array(N);
-    this.tz = new Float32Array(N);
-    this.nx = new Float32Array(N); // right-hand normal
-    this.nz = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const a = (i - 1 + N) % N;
-      const b = (i + 1) % N;
-      let dx = this.px[b] - this.px[a];
-      let dz = this.pz[b] - this.pz[a];
-      const l = Math.hypot(dx, dz) || 1;
-      dx /= l;
-      dz /= l;
-      this.tx[i] = dx;
-      this.tz[i] = dz;
-      this.nx[i] = -dz;
-      this.nz[i] = dx;
-    }
-    // Bounds for the minimap.
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < N; i++) {
-      minX = Math.min(minX, this.px[i]);
-      maxX = Math.max(maxX, this.px[i]);
-      minZ = Math.min(minZ, this.pz[i]);
-      maxZ = Math.max(maxZ, this.pz[i]);
-    }
-    this.bounds = { minX, maxX, minZ, maxZ };
+  // ---------- placing things ----------
+
+  /** Sit an object on the road, tilted with the hill and the bank. Its -Z faces down the road. */
+  pose(obj, i, lat = 0, lift = 0) {
+    i = mod(i, this.N);
+    const right = new THREE.Vector3(this.nx[i], this.bank[i], this.nz[i]).normalize();
+    const s = this.onRamp[i] ? 0 : this.slope[i];
+    const back = new THREE.Vector3(-this.tx[i], -s, -this.tz[i]).normalize();
+    const up = new THREE.Vector3().crossVectors(back, right).normalize();
+    back.crossVectors(right, up).normalize();
+    obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, back));
+    obj.position.set(this.px[i] + this.nx[i] * lat, this.heightAt(i, 0, lat) + lift, this.pz[i] + this.nz[i] * lat);
+    return obj;
   }
 
-  // Nearest point on the centerline. hint = previous index (fast local search).
-  project(x, z, hint = -1) {
-    const N = this.N;
-    let best = -1;
-    let bd = Infinity;
-    if (hint >= 0) {
-      for (let k = -30; k <= 30; k++) {
-        const i = (hint + k + N) % N;
-        const dx = x - this.px[i];
-        const dz = z - this.pz[i];
-        const d = dx * dx + dz * dz;
-        if (d < bd) { bd = d; best = i; }
-      }
-      if (bd > 60 * 60) { hint = -1; best = -1; bd = Infinity; }
+  /**
+   * Stand an object beside the road, upright. f is the lap fraction, lat the distance to the right
+   * of center. It turns to face oncoming karts, plus `turn` radians.
+   */
+  stand(obj, f, lat, turn = 0, lift = 0) {
+    const p = this.at(f, lat);
+    const beyond = Math.abs(lat) > this.wallAt(p.i);
+    obj.position.set(p.x, (beyond ? this.terrainY(p.x, p.z) : p.y) + lift, p.z);
+    obj.rotation.set(0, p.yaw + turn, 0);
+    return obj;
+  }
+
+  // Height of the land away from the road: a blend of the nearby road heights.
+  terrainY(x, z) {
+    if (!this._land) {
+      const out = [];
+      const step = Math.max(1, Math.round(10 / this.ds));
+      for (let i = 0; i < this.N; i += step) if (!this.bridge[i]) out.push(this.px[i], this.pz[i], this.base[i], this.wallAt(i), this.base[i] - Math.abs(this.bank[i]) * this.wallAt(i));
+      this._land = Float32Array.from(out);
+      this._landLow = this.bounds.minY;
     }
-    if (hint < 0) {
-      for (let i = 0; i < N; i++) {
-        const dx = x - this.px[i];
-        const dz = z - this.pz[i];
-        const d = dx * dx + dz * dz;
-        if (d < bd) { bd = d; best = i; }
-      }
+    const L = this._land;
+    let sw = 1 / (200 * 200 * 200);
+    let sy = sw * this._landLow;
+    let near = Infinity;
+    let nearY = 0;
+    let wall = 0;
+    for (let k = 0; k < L.length; k += 5) {
+      const dx = x - L[k];
+      const dz = z - L[k + 1];
+      const d2 = dx * dx + dz * dz;
+      const w = 1 / (Math.pow(d2, 1.5) + 400);
+      sw += w;
+      sy += w * L[k + 2];
+      if (d2 < near) { near = d2; nearY = L[k + 4]; wall = L[k + 3]; }
     }
-    const i = best;
-    const dx = x - this.px[i];
-    const dz = z - this.pz[i];
-    const lat = dx * this.nx[i] + dz * this.nz[i];
-    const along = dx * this.tx[i] + dz * this.tz[i];
-    const frac = clamp(along / this.ds, -0.5, 0.5);
-    let s = (i + frac) / N;
-    s = ((s % 1) + 1) % 1;
-    return { i, lat, s };
+    // Hug the road closely beside it, a little lower so the land never pokes through.
+    const t = smoothstep((Math.sqrt(near) - wall - 8) / 70);
+    return lerp(nearY - 1, sy / sw, t);
   }
 
-  yawAt(i) {
-    i = ((i % this.N) + this.N) % this.N;
-    return Math.atan2(-this.tx[i], -this.tz[i]);
-  }
+  // ---------- scene ----------
 
-  // Start grid slot k (0 is pole position). Row spacing and stagger like the original.
-  gridSlot(k) {
-    const row = Math.floor(k / 2);
-    const side = k % 2 === 0 ? -1 : 1;
-    const back = 7 + row * 6.5 + (side > 0 ? 3 : 0);
-    const i = (Math.round(-back / this.ds) + this.N * 4) % this.N;
-    const lat = side * (this.halfW * 0.38);
-    return {
-      x: this.px[i] + this.nx[i] * lat,
-      z: this.pz[i] + this.nz[i] * lat,
-      yaw: this.yawAt(i),
-    };
-  }
-
-  // Angle (radians) the path turns between sample i and `ahead` units further on.
-  turnAhead(i, ahead) {
-    const k = Math.max(1, Math.round(ahead / this.ds));
-    const j = (i + k) % this.N;
-    const dot = clamp(this.tx[i] * this.tx[j] + this.tz[i] * this.tz[j], -1, 1);
-    return Math.acos(dot);
-  }
-
-  // ---------- scene building ----------
-
+  /**
+   * def.decorate({ THREE, group, track, rng }) can add landmarks. If it returns a function, that
+   * function is called every frame with the time step, for anything that moves.
+   */
   buildScene(scene) {
     const T = this.theme;
     const group = new THREE.Group();
     scene.add(group);
     scene.fog = new THREE.Fog(T.fog, T.fogNear, T.fogFar);
     scene.background = new THREE.Color(T.fog);
+    this._ticks = [];
 
-    // Sky dome with a vertical gradient. It follows the camera (updateSky).
     const skyTex = canvasTexture(4, 256, (ctx, w, h) => {
       const g = ctx.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, T.skyTop);
@@ -177,110 +128,215 @@ export class Track {
     this.sky = sky;
     this._addClouds(group);
 
-    // Ground.
-    const grassTex = canvasTexture(
-      32, 32,
-      (ctx, w, h) => {
-        const rng = makeRng(7);
-        ctx.fillStyle = T.grassA;
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = T.grassB;
-        ctx.fillRect(0, 0, w / 2, h / 2);
-        ctx.fillRect(w / 2, h / 2, w / 2, h / 2);
-        for (let k = 0; k < 40; k++) {
-          ctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(0,60,0,0.10)';
-          ctx.fillRect(Math.floor(rng() * w), Math.floor(rng() * h), 2, 2);
-        }
-      },
-      { repeat: true }
-    );
-    grassTex.repeat.set(2400 / 14, 2400 / 14);
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(2400, 2400),
-      new THREE.MeshBasicMaterial({ map: grassTex })
-    );
-    ground.rotation.x = -Math.PI / 2;
-    group.add(ground);
-
-    // Road, curbs, walls.
-    const roadTex = canvasTexture(
-      64, 64,
-      (ctx, w, h) => {
-        const rng = makeRng(11);
-        ctx.fillStyle = T.road;
-        ctx.fillRect(0, 0, w, h);
-        for (let k = 0; k < 220; k++) {
-          ctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.09)';
-          ctx.fillRect(Math.floor(rng() * w), Math.floor(rng() * h), 2, 2);
-        }
-        ctx.fillStyle = T.roadLine;
-        ctx.fillRect(3, 0, 3, h);
-        ctx.fillRect(w - 6, 0, 3, h);
-        ctx.fillStyle = T.centerLine;
-        ctx.fillRect(w / 2 - 1, 0, 2, h / 2);
-        // faint seams across the road give the eye something to count at speed
-        ctx.fillStyle = 'rgba(0,0,0,0.16)';
-        ctx.fillRect(7, 0, w - 14, 2);
-        ctx.fillRect(7, h / 2, w - 14, 2);
-      },
-      { repeat: true }
-    );
-    this._addRibbon(group, -this.halfW, this.halfW, 0.06, 16, 1, new THREE.MeshBasicMaterial({ map: roadTex, side: THREE.DoubleSide }));
-
-    const curbTex = canvasTexture(
-      8, 16,
-      (ctx, w, h) => {
-        ctx.fillStyle = T.curbA;
-        ctx.fillRect(0, 0, w, h / 2);
-        ctx.fillStyle = T.curbB;
-        ctx.fillRect(0, h / 2, w, h / 2);
-      },
-      { repeat: true, nearest: true }
-    );
-    const curbMat = new THREE.MeshBasicMaterial({ map: curbTex, side: THREE.DoubleSide });
-    this._addRibbon(group, -this.halfW - this.curbW, -this.halfW, 0.08, 4, 1, curbMat);
-    this._addRibbon(group, this.halfW, this.halfW + this.curbW, 0.08, 4, 1, curbMat);
-
-    const wallTex = canvasTexture(
-      16, 16,
-      (ctx, w, h) => {
-        ctx.fillStyle = T.wallA;
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = T.wallB;
-        ctx.fillRect(0, h / 2, w, h / 2);
-      },
-      { repeat: true, nearest: true }
-    );
-    const wallMat = new THREE.MeshBasicMaterial({ map: wallTex, side: THREE.DoubleSide });
-    this._addWall(group, -this.wallLat, 1.6, wallMat);
-    this._addWall(group, this.wallLat, 1.6, wallMat);
-
+    const grass = this._grassTexture();
+    this._addLand(group, grass);
+    this._addRoad(group, grass);
+    this._addWalls(group);
+    this._addBridges(group);
     this._addStartLine(group);
     this._addBanner(group);
+    if (this.def.decorate) {
+      const tick = this.def.decorate({ THREE, group, track: this, rng: makeRng((this.def.seed ?? 5) + 400) });
+      if (typeof tick === 'function') this._ticks.push(tick);
+    }
     this._addTrees(group, this.def.trees ?? 200, this.def.seed ?? 5);
     if (this.def.posts !== false) this._addPosts(group);
-    this._addSigns(group, this.def.signs || ['MUNCIE', 'GO!', 'SOAPBOX RUN']);
+    this._addSigns(group, this.def.signs || ['MUNCIE', 'GO!']);
     return group;
+  }
+
+  /** Move anything on the track that moves. */
+  tick(dt) {
+    for (const t of this._ticks || []) t(dt);
   }
 
   updateSky(camPos) {
     if (this.sky) this.sky.position.copy(camPos);
   }
 
-  _addRibbon(group, a, b, y, tile, uRepeat, material) {
+  _grassTexture() {
+    const T = this.theme;
+    return canvasTexture(
+      32, 32,
+      (ctx, w, h) => {
+        ctx.fillStyle = T.grassA;
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = T.grassB;
+        ctx.fillRect(0, 0, w / 2, h / 2);
+        ctx.fillRect(w / 2, h / 2, w / 2, h / 2);
+        speckle(ctx, w, h, 7, 40, 0.1, 0.06);
+      },
+      { repeat: true }
+    );
+  }
+
+  // The land is a grid that follows the hills. Past the fog a flat sheet carries on.
+  _addLand(group, tex) {
+    const b = this.bounds;
+    const M = 440;
+    const cell = 16;
+    const x0 = b.minX - M;
+    const z0 = b.minZ - M;
+    const cols = Math.ceil((b.maxX - b.minX + 2 * M) / cell);
+    const rows = Math.ceil((b.maxZ - b.minZ + 2 * M) / cell);
+    const pos = new Float32Array((cols + 1) * (rows + 1) * 3);
+    const uv = new Float32Array((cols + 1) * (rows + 1) * 2);
+    const idx = [];
+    let n = 0;
+    for (let r = 0; r <= rows; r++) {
+      for (let c = 0; c <= cols; c++) {
+        const x = x0 + c * cell;
+        const z = z0 + r * cell;
+        pos[n * 3] = x;
+        pos[n * 3 + 1] = this.terrainY(x, z);
+        pos[n * 3 + 2] = z;
+        uv[n * 2] = x / 14;
+        uv[n * 2 + 1] = z / 14;
+        if (r < rows && c < cols) idx.push(n, n + cols + 1, n + 1, n + 1, n + cols + 1, n + cols + 2);
+        n++;
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    const land = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: tex }));
+    land.frustumCulled = false;
+    group.add(land);
+    const far = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshBasicMaterial({ color: this.theme.grassB }));
+    far.rotation.x = -Math.PI / 2;
+    far.position.set((b.minX + b.maxX) / 2, b.minY - 3, (b.minZ + b.maxZ) / 2);
+    group.add(far);
+  }
+
+  _surfaceTexture(name) {
+    const T = this.theme;
+    const S = SURFACES[name];
+    return canvasTexture(
+      64, 64,
+      (ctx, w, h) => {
+        const rng = makeRng(11);
+        ctx.fillStyle = (name === 'asphalt' && T.road) || S.base;
+        ctx.fillRect(0, 0, w, h);
+        switch (name) {
+          case 'brick':
+            for (let r = 0; r < 8; r++) {
+              for (let c = 0; c < 5; c++) {
+                ctx.fillStyle = ['#b5543f', '#a84a37', '#c2614a', '#9d4331'][Math.floor(rng() * 4)];
+                ctx.fillRect(c * 14 - (r % 2) * 7 + 1, r * 8 + 1, 12, 6);
+              }
+            }
+            break;
+          case 'wood':
+            for (let r = 0; r < 8; r++) {
+              ctx.fillStyle = r % 2 ? '#c99658' : '#b57f45';
+              ctx.fillRect(0, r * 8, w, 7);
+              ctx.fillStyle = 'rgba(60,30,10,0.55)';
+              ctx.fillRect(0, r * 8 + 7, w, 1);
+            }
+            break;
+          case 'dirt':
+          case 'mud':
+            speckle(ctx, w, h, 21, 260, 0.1, 0.13);
+            // Tire ruts.
+            for (const x of [12, 20, 40, 49]) {
+              ctx.fillStyle = 'rgba(50,25,8,0.2)';
+              ctx.fillRect(x, 0, 3, h);
+              ctx.fillStyle = 'rgba(255,230,190,0.16)';
+              ctx.fillRect(x + 3, 0, 1, h);
+            }
+            for (let y = 4; y < h; y += 16) {
+              ctx.fillStyle = 'rgba(50,25,8,0.16)';
+              ctx.fillRect(4, y + Math.floor(rng() * 6), w - 8, 2);
+            }
+            break;
+          case 'gravel':
+            speckle(ctx, w, h, 23, 700, 0.28, 0.2);
+            break;
+          case 'sand':
+            for (let y = 0; y < h; y += 8) {
+              ctx.fillStyle = 'rgba(170,125,50,0.25)';
+              ctx.fillRect(0, y + Math.floor(rng() * 3), w, 2);
+            }
+            speckle(ctx, w, h, 25, 120, 0.2, 0.06);
+            break;
+          case 'ice':
+            for (let k = 0; k < 14; k++) {
+              ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+              ctx.beginPath();
+              const x = rng() * w;
+              const y = rng() * h;
+              ctx.moveTo(x, y);
+              ctx.lineTo(x + 10 + rng() * 14, y - 8 - rng() * 10);
+              ctx.stroke();
+            }
+            break;
+          case 'water':
+            for (let k = 0; k < 18; k++) {
+              ctx.fillStyle = 'rgba(255,255,255,0.5)';
+              ctx.fillRect(rng() * w, rng() * h, 6 + rng() * 8, 2);
+            }
+            break;
+          default:
+            speckle(ctx, w, h, 11, 220, 0.09, 0.09);
+        }
+        if (S.lines) {
+          ctx.fillStyle = T.roadLine;
+          ctx.fillRect(3, 0, 3, h);
+          ctx.fillRect(w - 6, 0, 3, h);
+          ctx.fillStyle = T.centerLine;
+          ctx.fillRect(w / 2 - 1, 0, 2, h / 2);
+        }
+        if (name === 'asphalt') {
+          // Faint seams across the road give the eye something to count at speed.
+          ctx.fillStyle = 'rgba(0,0,0,0.16)';
+          ctx.fillRect(7, 0, w - 14, 2);
+          ctx.fillRect(7, h / 2, w - 14, 2);
+        }
+      },
+      { repeat: true }
+    );
+  }
+
+  // Split the lap into stretches where key(i) stays the same: [{ from, n, key }].
+  _runs(key) {
+    const N = this.N;
+    const first = key(0);
+    let start = -1;
+    for (let i = 1; i < N; i++) if (key(i) !== key(i - 1)) { start = i; break; }
+    if (start < 0) return [{ from: 0, n: N, key: first }];
+    const out = [];
+    let from = start;
+    for (let k = 1; k <= N; k++) {
+      const i = (start + k) % N;
+      if (k === N || key(i) !== key((i + N - 1) % N)) {
+        out.push({ from, n: mod(i - from, N) || N, key: key(from) });
+        from = i;
+      }
+    }
+    return out;
+  }
+
+  // A strip that follows the road. a and b give the left and right edges at each sample,
+  // ya and yb their height above the road.
+  _strip(group, run, { a, b, ya = 0, yb = 0, absY = null, tile = 16, u = 1 }, material) {
     const { N, px, pz, nx, nz, ds } = this;
     const pos = [];
     const uv = [];
     const idx = [];
-    for (let i = 0; i <= N; i++) {
-      const j = i % N;
-      const v = (i * ds) / tile;
-      pos.push(px[j] + nx[j] * a, y, pz[j] + nz[j] * a);
+    for (let k = 0; k <= run.n; k++) {
+      const j = (run.from + k) % N;
+      const v = ((run.from + k) * ds) / tile;
+      const la = a(j);
+      const lb = b(j);
+      const ha = this.py[j] + la * this.bank[j] + ya;
+      const hb = absY ? absY(j, lb) : this.py[j] + lb * this.bank[j] + yb;
+      pos.push(px[j] + nx[j] * la, ha, pz[j] + nz[j] * la);
       uv.push(0, v);
-      pos.push(px[j] + nx[j] * b, y, pz[j] + nz[j] * b);
-      uv.push(uRepeat, v);
+      pos.push(px[j] + nx[j] * lb, hb, pz[j] + nz[j] * lb);
+      uv.push(u, v);
     }
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i < run.n; i++) {
       const k = i * 2;
       idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
     }
@@ -294,30 +350,171 @@ export class Track {
     return m;
   }
 
-  _addWall(group, lat, height, material) {
-    const { N, px, pz, nx, nz, ds } = this;
-    const pos = [];
-    const uv = [];
-    const idx = [];
-    for (let i = 0; i <= N; i++) {
-      const j = i % N;
-      const v = (i * ds) / 3;
-      pos.push(px[j] + nx[j] * lat, 0, pz[j] + nz[j] * lat);
-      uv.push(0, v);
-      pos.push(px[j] + nx[j] * lat, height, pz[j] + nz[j] * lat);
-      uv.push(1, v);
+  _addRoad(group, grass) {
+    const T = this.theme;
+    const whole = { from: 0, n: this.N };
+    const mats = {};
+    const matFor = (s) => (mats[s] = mats[s] || new THREE.MeshBasicMaterial({ map: this._surfaceTexture(s), side: THREE.DoubleSide }));
+    for (const run of this._runs((i) => (this.onRamp[i] ? 'ramp' : this.surf[i]))) {
+      const mat = run.key === 'ramp' ? this._rampMaterial() : matFor(run.key);
+      this._strip(group, run, { a: (i) => -this.hw[i], b: (i) => this.hw[i], ya: 0.06, yb: 0.06, tile: run.key === 'ramp' ? 7 : 16 }, mat);
     }
-    for (let i = 0; i < N; i++) {
-      const k = i * 2;
-      idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+    // Painted curbs on hard roads, bare verge on the rest.
+    const curbTex = canvasTexture(
+      8, 16,
+      (ctx, w, h) => {
+        ctx.fillStyle = T.curbA;
+        ctx.fillRect(0, 0, w, h / 2);
+        ctx.fillStyle = T.curbB;
+        ctx.fillRect(0, h / 2, w, h / 2);
+      },
+      { repeat: true, nearest: true }
+    );
+    const curb = new THREE.MeshBasicMaterial({ map: curbTex, side: THREE.DoubleSide });
+    for (const run of this._runs((i) => (SURFACES[this.surf[i]].curb ? 'curb' : this.surf[i]))) {
+      const mat = run.key === 'curb' ? curb : matFor(run.key);
+      for (const s of [-1, 1]) {
+        this._strip(group, run, { a: (i) => s * this.hw[i], b: (i) => s * (this.hw[i] + this.curbW), ya: 0.08, yb: run.key === 'curb' ? 0.08 : 0.02, tile: run.key === 'curb' ? 4 : 16, u: run.key === 'curb' ? 1 : 0.1 }, mat);
+      }
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(idx);
-    const m = new THREE.Mesh(g, material);
-    m.frustumCulled = false;
-    group.add(m);
+    // Grass from the curb to the wall, then a bank down to the land outside.
+    const g2 = new THREE.MeshBasicMaterial({ map: grass, side: THREE.DoubleSide });
+    for (const s of [-1, 1]) {
+      this._strip(group, whole, { a: (i) => s * (this.hw[i] + this.curbW), b: (i) => s * this.wallAt(i), tile: 14, u: 0.32 }, g2);
+      for (const run of this._runs((i) => this.bridge[i])) {
+        if (run.key) continue;
+        this._strip(group, run, {
+          a: (i) => s * this.wallAt(i),
+          b: (i) => s * (this.wallAt(i) + 13),
+          absY: (i, lat) => Math.min(this.terrainY(this.px[i] + this.nx[i] * lat, this.pz[i] + this.nz[i] * lat), this.base[i] + 0.5) - 0.7,
+          tile: 14,
+          u: 0.93,
+        }, g2);
+      }
+    }
+  }
+
+  _rampMaterial() {
+    if (!this._rampMat) {
+      const tex = canvasTexture(
+        64, 32,
+        (ctx, w, h) => {
+          ctx.fillStyle = '#3d1a63';
+          ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = '#ffd23f';
+          for (let k = 0; k < 4; k++) {
+            const x = k * 16 + 8;
+            ctx.beginPath();
+            ctx.moveTo(x - 7, 24);
+            ctx.lineTo(x, 6);
+            ctx.lineTo(x + 7, 24);
+            ctx.lineTo(x + 7, 30);
+            ctx.lineTo(x, 12);
+            ctx.lineTo(x - 7, 30);
+            ctx.closePath();
+            ctx.fill();
+          }
+        },
+        { repeat: true }
+      );
+      this._rampMat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+    }
+    return this._rampMat;
+  }
+
+  _wallTexture(style) {
+    const T = this.theme;
+    return canvasTexture(
+      32, 32,
+      (ctx, w, h) => {
+        // The strip runs along v, so "along the road" is up and down in this picture.
+        if (style === 'hay') {
+          ctx.fillStyle = '#e8b93c';
+          ctx.fillRect(0, 0, w, h);
+          const rng = makeRng(3);
+          for (let k = 0; k < 90; k++) {
+            ctx.fillStyle = rng() > 0.5 ? '#f7d873' : '#c9942a';
+            ctx.fillRect(rng() * w, rng() * h, 1, 4);
+          }
+          ctx.fillStyle = '#8a5f16';
+          ctx.fillRect(0, 0, w, 2);
+          ctx.fillStyle = '#c0392b';
+          ctx.fillRect(0, 10, w, 1);
+          ctx.fillRect(0, 22, w, 1);
+        } else if (style === 'fence') {
+          ctx.clearRect(0, 0, w, h);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(9, 0, 4, h);
+          ctx.fillRect(21, 0, 4, h);
+          for (let y = 0; y < h; y += 8) ctx.fillRect(0, y, 29, 5);
+        } else if (style === 'tires') {
+          ctx.fillStyle = '#20202a';
+          ctx.fillRect(0, 0, w, h);
+          for (let r = 0; r < 3; r++) {
+            ctx.fillStyle = r === 1 ? '#f4f4f4' : '#3a3a48';
+            ctx.fillRect(r * 11, 0, 9, h);
+            ctx.fillStyle = '#15151c';
+            ctx.fillRect(r * 11, 0, 9, 3);
+            ctx.fillRect(r * 11, 16, 9, 3);
+          }
+        } else {
+          ctx.fillStyle = T.wallA;
+          ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = T.wallB;
+          ctx.fillRect(0, h / 2, w, h / 2);
+        }
+      },
+      { repeat: true, nearest: true }
+    );
+  }
+
+  _addWalls(group) {
+    const zones = this.def.walls || [];
+    const style = (i) => {
+      if (this.open[i]) return null;
+      const f = i / this.N;
+      for (const z of zones) if (mod(f - z.from, 1) <= mod(z.to - z.from, 1)) return z.style;
+      return this.theme.wall;
+    };
+    const mats = {};
+    for (const run of this._runs(style)) {
+      if (!run.key) continue;
+      const mat = (mats[run.key] = mats[run.key] || new THREE.MeshBasicMaterial({ map: this._wallTexture(run.key), side: THREE.DoubleSide, alphaTest: run.key === 'fence' ? 0.5 : 0 }));
+      const tile = run.key === 'hay' ? 4 : run.key === 'fence' ? 6 : 3;
+      for (const s of [-1, 1]) this._strip(group, run, { a: (i) => s * this.wallAt(i), b: (i) => s * this.wallAt(i), ya: -0.1, yb: 1.6, tile }, mat);
+    }
+  }
+
+  // Raised road: a deck edge on each side and pillars down to the land.
+  _addBridges(group) {
+    const side = new THREE.MeshBasicMaterial({ color: 0x7c6f94, side: THREE.DoubleSide });
+    for (const run of this._runs((i) => this.bridge[i])) {
+      if (!run.key) continue;
+      for (const s of [-1, 1]) this._strip(group, run, { a: (i) => s * this.wallAt(i), b: (i) => s * this.wallAt(i), ya: 0, yb: -1.8 }, side);
+      this._strip(group, run, { a: (i) => -this.wallAt(i), b: (i) => this.wallAt(i), ya: -1.8, yb: -1.8 }, side);
+      const every = Math.max(2, Math.round(22 / this.ds));
+      for (let k = every; k < run.n; k += every) {
+        const i = (run.from + k) % this.N;
+        for (const s of [-1, 1]) {
+          const lat = s * (this.wallAt(i) - 1);
+          const x = this.px[i] + this.nx[i] * lat;
+          const z = this.pz[i] + this.nz[i] * lat;
+          // No pillar where another stretch of road passes underneath.
+          let blocked = false;
+          for (let j = 0; j < this.N; j += 3) {
+            if (this.bridge[j]) continue;
+            if (Math.hypot(x - this.px[j], z - this.pz[j]) < this.wallAt(j) + 1.5) { blocked = true; break; }
+          }
+          if (blocked) continue;
+          const y0 = this.terrainY(x, z);
+          const h = this.py[i] - 1.8 - y0;
+          if (h < 1) continue;
+          const p = new THREE.Mesh(new THREE.BoxGeometry(1.6, h, 1.6), side);
+          p.position.set(x, y0 + h / 2, z);
+          group.add(p);
+        }
+      }
+    }
   }
 
   _addStartLine(group) {
@@ -333,7 +530,7 @@ export class Track {
       },
       { nearest: true }
     );
-    const w = this.halfW * 2;
+    const w = this.hw[0] * 2;
     const m = new THREE.Mesh(
       new THREE.PlaneGeometry(w, 2.4),
       new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
@@ -341,8 +538,7 @@ export class Track {
     m.rotation.x = -Math.PI / 2;
     // The holder turns the plane so its width runs across the track.
     const holder = new THREE.Group();
-    holder.position.set(this.px[0], 0.1, this.pz[0]);
-    holder.rotation.y = Math.atan2(-this.tx[0], -this.tz[0]);
+    this.pose(holder, 0, 0, 0.12);
     holder.add(m);
     group.add(holder);
   }
@@ -362,9 +558,9 @@ export class Track {
       ctx.textBaseline = 'middle';
       ctx.fillText(text, w / 2, h / 2 + 2);
     });
-    const span = this.halfW * 2 + 5;
+    const span = this.hw[0] * 2 + 5;
     const holder = new THREE.Group();
-    holder.position.set(this.px[0], 0, this.pz[0]);
+    holder.position.set(this.px[0], this.py[0], this.pz[0]);
     // Banner face looks back down the track so approaching karts read it.
     holder.rotation.y = Math.atan2(-this.tx[0], -this.tz[0]);
     const board = new THREE.Mesh(
@@ -408,7 +604,14 @@ export class Track {
     }
   }
 
+  _clearings() {
+    // The menu camera circles the start grid, so nothing tall goes there.
+    const start = { ...this.at(1 - 14 / this.length, 0), r: 40 };
+    return [start, ...(this.def.clearings || []).map((c) => ({ ...this.at(c.f, c.lat), r: c.r }))];
+  }
+
   _addTrees(group, count, seed) {
+    if (!count) return;
     const rng = makeRng(seed);
     const tex = canvasTexture(64, 96, (ctx) => {
       ctx.fillStyle = '#7a4b24';
@@ -443,27 +646,29 @@ export class Track {
     const v = new THREE.Vector3();
     const sc = new THREE.Vector3();
     const col = new THREE.Color();
-    const minClear = this.wallLat + 2.5;
+    const clear = this._clearings();
     let placed = 0;
     let tries = 0;
     while (placed < count && tries < count * 40) {
       tries++;
       const i = Math.floor(rng() * this.N);
       const side = rng() > 0.5 ? 1 : -1;
-      const off = this.wallLat + 3 + (rng() < 0.5 ? rng() * 9 : 6 + rng() * 70);
+      const off = this.wallAt(i) + 3 + (rng() < 0.5 ? rng() * 9 : 6 + rng() * 70);
       const x = this.px[i] + this.nx[i] * off * side;
       const z = this.pz[i] + this.nz[i] * off * side;
       let ok = true;
       for (let k = 0; k < this.N; k += 3) {
         const dx = x - this.px[k];
         const dz = z - this.pz[k];
-        if (dx * dx + dz * dz < minClear * minClear) { ok = false; break; }
+        const m = this.wallAt(k) + 2.5;
+        if (dx * dx + dz * dz < m * m) { ok = false; break; }
       }
+      for (const c of clear) if (Math.hypot(x - c.x, z - c.z) < c.r) ok = false;
       if (!ok) continue;
       const s = 0.8 + rng() * 0.9;
       e.set(0, rng() * Math.PI, 0);
       q.setFromEuler(e);
-      v.set(x, 0, z);
+      v.set(x, this.terrainY(x, z) - 0.4, z);
       sc.set(s, s, s);
       m4.compose(v, q, sc);
       mesh.setMatrixAt(placed, m4);
@@ -480,21 +685,18 @@ export class Track {
   _addPosts(group) {
     const gap = this.def.postGap ?? 12;
     const per = Math.max(1, Math.round(gap / this.ds));
-    const count = Math.floor(this.N / per) * 2;
-    const mesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.7, 2.6, 0.7),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      count
-    );
+    const count = Math.ceil(this.N / per) * 2;
+    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.7, 2.6, 0.7), new THREE.MeshBasicMaterial({ color: 0xffffff }), count);
     mesh.frustumCulled = false;
     const m4 = new THREE.Matrix4();
     const col = new THREE.Color();
-    const cols = [0xffd23f, 0xffffff, 0x8e44ad];
+    const cols = this.theme.postColors;
     let n = 0;
     for (let i = 0, k = 0; i < this.N && n < count; i += per, k++) {
+      if (this.open[i] || this.bridge[i]) continue;
       for (const side of [-1, 1]) {
-        const lat = side * (this.wallLat + 1.4);
-        m4.makeTranslation(this.px[i] + this.nx[i] * lat, 1.3, this.pz[i] + this.nz[i] * lat);
+        const lat = side * (this.wallAt(i) + 1.4);
+        m4.makeTranslation(this.px[i] + this.nx[i] * lat, this.base[i] + side * this.wallAt(i) * this.bank[i] + 1.2, this.pz[i] + this.nz[i] * lat);
         mesh.setMatrixAt(n, m4);
         mesh.setColorAt(n, col.set(cols[(k + (side > 0 ? 1 : 0)) % cols.length]));
         n++;
@@ -506,47 +708,59 @@ export class Track {
     group.add(mesh);
   }
 
-  // Big signs beside the road, facing oncoming karts.
+  /** A roadside billboard as a Group, ready for stand(). */
+  makeSign(text, k = 0) {
+    const long = text.length > 11;
+    const tex = canvasTexture(long ? 192 : 128, 48, (ctx, w, h) => {
+      ctx.fillStyle = k % 3 === 0 ? '#ffd23f' : k % 3 === 1 ? '#8e44ad' : '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#3d1a63';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
+      ctx.fillStyle = k % 3 === 0 ? '#3d1a63' : k % 3 === 1 ? '#ffffff' : '#8e44ad';
+      let size = 26;
+      do {
+        ctx.font = `bold ${size}px Impact, "Arial Black", sans-serif`;
+        size--;
+      } while (size > 10 && ctx.measureText(text).width > w - 14);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, w / 2, h / 2 + 2);
+    });
+    const holder = new THREE.Group();
+    const wide = long ? 13.5 : 9;
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(wide, 3.4), new THREE.MeshBasicMaterial({ map: tex }));
+    board.position.y = 4.4;
+    holder.add(board);
+    for (const dx of [-wide * 0.4, wide * 0.4]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5.6, 0.4), new THREE.MeshBasicMaterial({ color: 0x444444 }));
+      leg.position.set(dx, 1.8, -0.35);
+      holder.add(leg);
+    }
+    return holder;
+  }
+
+  // Big signs beside the road, facing oncoming karts. def.signSpots gives exact places.
   _addSigns(group, texts) {
+    const spots = this.def.signSpots;
+    if (spots && spots.length) {
+      spots.forEach((s, k) => {
+        const i = Math.round(mod(s.f, 1) * this.N) % this.N;
+        const side = s.side || (k % 2 ? 1 : -1);
+        group.add(this.stand(this.makeSign(s.text, k), s.f, side * (this.wallAt(i) + 5), -side * 0.35));
+      });
+      return;
+    }
     if (!texts.length) return;
     const every = this.def.signEvery ?? 150;
     const per = Math.round(every / this.ds);
     let k = 0;
     for (let i = Math.round(per / 2); i < this.N; i += per, k++) {
       const side = k % 2 ? 1 : -1;
-      const text = texts[k % texts.length];
-      const tex = canvasTexture(128, 48, (ctx, w, h) => {
-        ctx.fillStyle = k % 3 === 0 ? '#ffd23f' : k % 3 === 1 ? '#8e44ad' : '#ffffff';
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = '#3d1a63';
-        ctx.lineWidth = 5;
-        ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
-        ctx.fillStyle = k % 3 === 0 ? '#3d1a63' : k % 3 === 1 ? '#ffffff' : '#8e44ad';
-        ctx.font = 'bold 26px Impact, "Arial Black", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(text, w / 2, h / 2 + 2);
-      });
-      const lat = side * (this.wallLat + 5);
-      const holder = new THREE.Group();
-      holder.position.set(this.px[i] + this.nx[i] * lat, 0, this.pz[i] + this.nz[i] * lat);
-      holder.rotation.y = Math.atan2(-this.tx[i], -this.tz[i]) - side * 0.35;
-      const board = new THREE.Mesh(new THREE.PlaneGeometry(9, 3.4), new THREE.MeshBasicMaterial({ map: tex }));
-      board.position.y = 4.4;
-      holder.add(board);
-      for (const dx of [-3.6, 3.6]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.6, 0.4), new THREE.MeshBasicMaterial({ color: 0x444444 }));
-        leg.position.set(dx, 2.3, -0.1);
-        holder.add(leg);
-      }
-      group.add(holder);
+      const lat = side * (this.wallAt(i) + 5);
+      const p = this.at(i / this.N, lat);
+      if (this._clearings().some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r)) continue;
+      group.add(this.stand(this.makeSign(texts[k % texts.length], k), i / this.N, lat, -side * 0.35));
     }
-  }
-
-  // Points for a minimap, every `step` samples.
-  mapPoints(step = 8) {
-    const out = [];
-    for (let i = 0; i < this.N; i += step) out.push([this.px[i], this.pz[i]]);
-    return out;
   }
 }

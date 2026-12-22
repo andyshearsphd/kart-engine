@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:kml="http://www.opengis.net/kml/2.2" xmlns:atom="http://www.w3.org/2005/Atom">
+<Document>
+	<name>Figure Eight</name>
+	<StyleMap id="m_ylw-pushpin"><Pair><key>normal</key><styleUrl>#s</styleUrl></Pair></StyleMap>
+	<Folder>
+		<name>Figure Eight</name>
+		<open>1</open>
+		<Placemark>
+			<name>track</name>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<LineString>
+				<tessellate>1</tessellate>
+				<coordinates>
+					-85.3865000,40.1937000,0 -85.3860395,40.1943088,0 -85.3855869,40.1948760,0 -85.3851499,40.1953632,0 -85.3847360,40.1957370,0 -85.3843523,40.1959719,0 -85.3840053,40.1960521,0 -85.3837010,40.1959719,0 -85.3834447,40.1957370,0 -85.3832405,40.1953632,0 -85.3830922,40.1948760,0 -85.3830022,40.1943088,0 -85.3829720,40.1937000,0 -85.3830022,40.1930912,0 -85.3830922,40.1925240,0 -85.3832405,40.1920368,0 -85.3834447,40.1916630,0 -85.3837010,40.1914281,0 -85.3840053,40.1913479,0 -85.3843523,40.1914281,0 -85.3847360,40.1916630,0 -85.3851499,40.1920368,0 -85.3855869,40.1925240,0 -85.3860395,40.1930912,0 -85.3865000,40.1937000,0 -85.3869605,40.1943088,0 -85.3874131,40.1948760,0 -85.3878501,40.1953632,0 -85.3882640,40.1957370,0 -85.3886477,40.1959719,0 -85.3889947,40.1960521,0 -85.3892990,40.1959719,0 -85.3895553,40.1957370,0 -85.3897595,40.1953632,0 -85.3899078,40.1948760,0 -85.3899978,40.1943088,0 -85.3900280,40.1937000,0 -85.3899978,40.1930912,0 -85.3899078,40.1925240,0 -85.3897595,40.1920368,0 -85.3895553,40.1916630,0 -85.3892990,40.1914281,0 -85.3889947,40.1913479,0 -85.3886477,40.1914281,0 -85.3882640,40.1916630,0 -85.3878501,40.1920368,0 -85.3874131,40.1925240,0 -85.3869605,40.1930912,0 -85.3865000,40.1937000,0 
+				</coordinates>
+			</LineString>
+		</Placemark>		<Placemark>
+			<name>start</name>
+			
+			<LookAt><longitude>-85.3865</longitude><latitude>40.1937</latitude><altitude>0</altitude><range>900</range></LookAt>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<Point><gx:drawOrder>1</gx:drawOrder><coordinates>-85.3829720,40.1937000,0</coordinates></Point>
+		</Placemark>		<Placemark>
+			<name>bridge start</name>
+			
+			<LookAt><longitude>-85.3865</longitude><latitude>40.1937</latitude><altitude>0</altitude><range>900</range></LookAt>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<Point><gx:drawOrder>1</gx:drawOrder><coordinates>-85.3851499,40.1920368,0</coordinates></Point>
+		</Placemark>		<Placemark>
+			<name>height 32</name>
+			
+			<LookAt><longitude>-85.3865</longitude><latitude>40.1937</latitude><altitude>0</altitude><range>900</range></LookAt>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<Point><gx:drawOrder>1</gx:drawOrder><coordinates>-85.3865000,40.1937000,0</coordinates></Point>
+		</Placemark>		<Placemark>
+			<name>height 0</name>
+			
+			<LookAt><longitude>-85.3865</longitude><latitude>40.1937</latitude><altitude>0</altitude><range>900</range></LookAt>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<Point><gx:drawOrder>1</gx:drawOrder><coordinates>-85.3837010,40.1914281,0</coordinates></Point>
+		</Placemark>		<Placemark>
+			<name>height 0</name>
+			
+			<LookAt><longitude>-85.3865</longitude><latitude>40.1937</latitude><altitude>0</altitude><range>900</range></LookAt>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<Point><gx:drawOrder>1</gx:drawOrder><coordinates>-85.3892990,40.1959719,0</coordinates></Point>
+		</Placemark>		<Placemark>
+			<name>bridge end</name>
+			
+			<LookAt><longitude>-85.3865</longitude><latitude>40.1937</latitude><altitude>0</altitude><range>900</range></LookAt>
+			<styleUrl>#m_ylw-pushpin</styleUrl>
+			<Point><gx:drawOrder>1</gx:drawOrder><coordinates>-85.3878501,40.1953632,0</coordinates></Point>
+		</Placemark>
+	</Folder>
+</Document>
+</kml>
