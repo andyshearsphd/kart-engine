@@ -444,6 +444,10 @@ export class Track extends TrackData {
               ctx.fillRect(rng() * w, rng() * h, 3 + rng() * 6, 2 + rng() * 5);
             }
             break;
+          case 'snow':
+            speckle(ctx, w, h, 33, 120, 0.5, 0.03);
+            for (const x of [13, 21, 41, 49]) { ctx.fillStyle = 'rgba(120,150,190,0.28)'; ctx.fillRect(x, 0, 4, h); }
+            break;
           case 'turf':
             for (let y = 0; y < h; y += 16) { ctx.fillStyle = y % 32 ? '#66cf62' : '#50b550'; ctx.fillRect(0, y, w, 16); }
             speckle(ctx, w, h, 27, 160, 0.12, 0.08);
@@ -972,7 +976,7 @@ export class Track extends TrackData {
     const tex = canvasTexture(64, 96, (ctx) => {
       ctx.fillStyle = '#7a4b24';
       ctx.fillRect(28, 60, 8, 36);
-      const leaf = this.theme.treeTints ? ['#b8b8b8', '#dcdcdc', '#ffffff'] : ['#2b9a43', '#3fbf57', '#6fe07c'];
+      const leaf = this.theme.treeLeaf || (this.theme.treeTints ? ['#b8b8b8', '#dcdcdc', '#ffffff'] : ['#2b9a43', '#3fbf57', '#6fe07c']);
       ctx.fillStyle = leaf[0];
       ctx.beginPath(); ctx.arc(32, 38, 26, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = leaf[1];

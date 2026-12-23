@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+
+- CPU karts that end up pointing the wrong way brake, turn around, and are put back on the road if that fails.
+- New surface: snow. Tree leaf colors (`theme.treeLeaf`, `theme.treeTints`) for fall and winter.
+- Glider ramps (`glide` on a ramp) float farther after takeoff.
+
 ## 0.8.0
 
 - Moving things can use map coordinates (`line`), stay on one stretch (`range`), or have harmless cars in a train (`through`). CPU karts find every place a train crosses the road and wait there.

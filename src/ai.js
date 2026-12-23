@@ -131,6 +131,14 @@ export class CpuDriver {
     if (edge && Math.abs(kart.lat) > track.hw[i] * 0.72) steer = clamp(steer - Math.sign(kart.lat) * 0.35, -1, 1);
     let gas = kart.spd < target || kart.boostT > 0;
     let brake = kart.spd > target * 1.2 && kart.spd > 12 * S && !kart.boostT;
+    // Pointing the wrong way after a bad landing: slow down and turn, and if that fails get help.
+    const off = Math.abs(wrapAngle(kart.psi - track.yawAt(i)));
+    if (off > 1.4 && !kart.air && !kart.spinT) {
+      drift = false;
+      if (kart.spd > 5 * S) { gas = false; brake = true; }
+      this.lost = (this.lost || 0) + dt;
+      if (this.lost > 1.5) { kart.stuckT = 99; this.lost = 0; }
+    } else this.lost = 0;
     if (stop) { gas = false; brake = kart.spd > 1.5 * S; drift = false; }
     return { steer, gas, brake, drift };
   }

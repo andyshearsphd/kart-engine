@@ -15,6 +15,7 @@ export const SURFACES = {
   mud: { grip: 0.34, max: 0.74, accel: 0.65, drift: 1.1, rough: 0.05, dust: [0.42, 0.28, 0.17], lines: false, curb: false, base: '#6e4a2e' },
   ice: { grip: 0.12, max: 1.03, accel: 0.6, drift: 1.2, rough: 0, dust: [0.9, 0.97, 1], lines: false, curb: true, base: '#cdeefb' },
   turf: { grip: 0.85, max: 0.99, accel: 0.97, drift: 1.2, rough: 0.012, dust: [0.45, 0.8, 0.4], lines: false, curb: false, base: '#5cc45a' },
+  snow: { grip: 0.62, max: 0.96, accel: 0.92, drift: 1.2, rough: 0.012, dust: [1, 1, 1], lines: false, curb: false, base: '#e2ebf6' },
   belt: { grip: 0.95, max: 1, accel: 1, drift: 1, rough: 0.012, dust: null, lines: false, curb: false, base: '#4b5162' },
   metal: { grip: 0.8, max: 1.02, accel: 1, drift: 1.1, rough: 0.015, dust: null, lines: false, curb: false, base: '#8b95a8' },
   tile: { grip: 0.8, max: 1, accel: 1, drift: 1.15, rough: 0, dust: null, lines: false, curb: false, base: '#e8e0cf' },
