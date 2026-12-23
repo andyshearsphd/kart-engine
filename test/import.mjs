@@ -73,5 +73,24 @@ const back = importTrack(await readGeoFile(new TextEncoder().encode(trackToKml(d
 ok(back.def.ramps.length === def.ramps.length && back.def.surfaces.length === def.surfaces.length, 'round trip');
 const rev = (await load('blocks.kmz', { reverse: true })).def;
 ok(rev.points[1][0] < rev.points[0][0], 'reverse drives the other way');
+// Shortcuts drawn as a second line, out to KML and back.
+const cut = { ...def, branches: [{ from: 0.1, to: 0.35, halfWidth: 6, points: null, surfaces: [[0, 'dirt']] }] };
+{
+  const m = checkTrack(def).track;
+  const a = m.at(0.1);
+  const b = m.at(0.35);
+  const far = m.at(0.225);
+  cut.branches[0].points = [0.3, 0.7].map((u) => [a.x + (b.x - a.x) * u + ((a.x + b.x) / 2 - far.x) * 0.25, a.z + (b.z - a.z) * u + ((a.z + b.z) / 2 - far.z) * 0.25]);
+}
+const kml = trackToKml(cut, { lon: -85.4, lat: 40.2 });
+ok(/<name>shortcut dirt/.test(kml), 'shortcut goes out to KML');
+const cutBack = importTrack(await readGeoFile(new TextEncoder().encode(kml), 'cut.kml'));
+ok(cutBack.def.branches?.length === 1 && cutBack.def.branches[0].surfaces?.[0][1] === 'dirt', 'shortcut comes back');
+const cutRace = checkTrack(cutBack.def, { laps: 3 });
+console.log(`shortcut: ${JSON.stringify(cutBack.def.branches?.map((b) => [b.from, b.to, b.points.length]))}, robots took it ${cutRace.race.taken} times, ${cutRace.race.finished}/8 finished`);
+ok(cutRace.race.finished === 8, 'robots finish with a shortcut');
+const off = kml.replace(/(<name>shortcut dirt<\/name><LineString><tessellate>1<\/tessellate><coordinates>)[^<]*/, '$1-85.41,40.21,0 -85.40,40.215,0');
+const offBack = importTrack(await readGeoFile(new TextEncoder().encode(off), 'off.kml'));
+ok(!offBack.def.branches && offBack.report.ignored.some((x) => /shortcut/.test(x)), 'a loose shortcut is reported, not used');
 console.log(fails ? `\n${fails} FAILED` : '\nAll importer tests passed');
 process.exit(fails ? 1 : 0);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- **Importer:** a second line named `shortcut`, `alley`, `fork` or `cut through` becomes a branch. Tracks with branches write them back out to KML.
+
 ## 0.9.0
 
 - CPU karts that end up pointing the wrong way brake, turn around, and are put back on the road if that fails.

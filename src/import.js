@@ -12,7 +12,9 @@
 //   sign FUNNEL CAKE           a billboard
 //   bridge start, bridge end   raised road (drawn over another stretch)
 //   no walls, walls            open edges from here, then closed again
-// Any other named pin becomes a landmark. In QGIS or ArcGIS the same things can be fields on the
+// Any other named pin becomes a landmark. A second line named "shortcut" (or alley, fork, cut
+// through) whose ends touch the road becomes a way through. Add a surface to its name: shortcut dirt.
+// In QGIS or ArcGIS the same things can be fields on the
 // line: surface, width, height, bank, bridge, name.
 import { clamp, mod } from './math.js';
 import { smoothLoop, resampleLoop, TrackData } from './trackdata.js';
@@ -139,7 +141,12 @@ function roundCorners(poly, minR) {
 export function importTrack(geo, opts = {}) {
   const notes = [];
   const ignored = [];
-  const lines = geo.features.filter((f) => f.kind === 'line' && f.coords.length > 1);
+  const allLines = geo.features.filter((f) => f.kind === 'line' && f.coords.length > 1);
+  const isCut = (f) => /^(short ?cut|cut ?through|alley|fork|branch|detour)\b/i.test(f.name || '');
+  // Unless every line is called that, in which case they are the road.
+  const some = allLines.some((f) => !isCut(f));
+  const cuts = some ? allLines.filter(isCut) : [];
+  const lines = some ? allLines.filter((f) => !isCut(f)) : allLines;
   const polys = geo.features.filter((f) => f.kind === 'polygon' && f.coords.length > 3);
   const points = geo.features.filter((f) => f.kind === 'point');
   if (!lines.length && !polys.length) throw new Error('There is no line in that file. Draw the road as a path (or a polygon around the lap) and save again.');
@@ -432,6 +439,37 @@ export function importTrack(geo, opts = {}) {
     def.clearings = def.landmarks.map((m) => ({ f: m.f, lat: m.lat, r: 16 }));
   }
 
+  // Shortcuts: where each end meets the road, and the points in between.
+  if (cuts.length) {
+    const main = new TrackData(def);
+    const list = [];
+    for (const c of cuts) {
+      let pts = c.coords.map(flat).map((q) => [q[0] * scale, q[1] * scale]);
+      const end = (q) => main.project(q[0], q[1], -1);
+      let a = end(pts[0]);
+      let b = end(pts[pts.length - 1]);
+      const near = (q) => Math.abs(q.lat) < main.wallAt(q.i) + 14;
+      if (!near(a) || !near(b)) { ignored.push(`"${c.name}" because its ends do not both touch the road`); continue; }
+      // Drive it in the direction that skips the shorter stretch of road.
+      if (mod(b.s - a.s, 1) > 0.5) { pts.reverse(); [a, b] = [b, a]; }
+      const span = mod(b.s - a.s, 1) * main.length;
+      const dense = [];
+      for (let k = 0; k < pts.length - 1; k++) for (let u = 0; u < 1; u += 0.1) dense.push([pts[k][0] + (pts[k + 1][0] - pts[k][0]) * u, pts[k][1] + (pts[k + 1][1] - pts[k][1]) * u]);
+      const clear = dense.filter((q) => { const p = end(q); return Math.abs(p.lat) > main.wallAt(p.i) + 6; });
+      if (span < 90 || clear.length < 2) { ignored.push(`"${c.name}" because it is too short or too close to the road`); continue; }
+      const keep = [clear[0]];
+      for (const q of clear) { const l = keep[keep.length - 1]; if (Math.hypot(q[0] - l[0], q[1] - l[1]) > 34) keep.push(q); }
+      const word = (c.name || '').replace(/^\s*[a-z]+( ?cut| ?through)?/i, '').split(/[\s,]+/).map((w) => surfaceFromWord(w)).find(Boolean);
+      const branch = { from: r3(a.s), to: r3(b.s), halfWidth: r1(Math.max(5.6, halfWidth * 0.7)), cpu: 0.4, points: keep.map((q) => [r1(q[0]), r1(q[1])]) };
+      if (word && word !== 'asphalt') branch.surfaces = [[0, word]];
+      list.push(branch);
+    }
+    if (list.length) {
+      def.branches = list;
+      notes.push(`Found ${list.length} shortcut${list.length > 1 ? 's' : ''}.`);
+    }
+  }
+
   // Make sure the start grid sits on level, solid road.
   const t = new TrackData(def);
   for (const r of t.ramps) {
@@ -479,12 +517,19 @@ export function trackToKml(def, { lon, lat, metersPerUnit = 1 }) {
   const line = [];
   const n = Math.max(24, Math.round(t.length / 22));
   for (let k = 0; k <= n; k++) { const p = t.at((k % n) / n); line.push(ll(p.x, p.z)); }
+  const cutLines = t.branches.map((b, n) => {
+    const at = [];
+    for (let q = 0; q <= 24; q++) { const p = b.at(q / 24); at.push(ll(p.x, p.z)); }
+    const on = b.surf[Math.floor(b.N / 2)];
+    return `<Placemark><name>shortcut${on === 'asphalt' ? '' : ` ${on}`}${t.branches.length > 1 ? ` ${n + 1}` : ''}</name><LineString><tessellate>1</tessellate><coordinates>${at.join(' ')}</coordinates></LineString></Placemark>`;
+  }).join('\n    ');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
     <name>${esc(def.name)}</name>
     <Style id="road"><LineStyle><color>ffad448e</color><width>6</width></LineStyle></Style>
     <Placemark><name>track</name><styleUrl>#road</styleUrl><LineString><tessellate>1</tessellate><coordinates>${line.join(' ')}</coordinates></LineString></Placemark>
+    ${cutLines}
 ${out.join('\n')}
   </Document>
 </kml>

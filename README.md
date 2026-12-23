@@ -9,8 +9,14 @@ No build step: plain ES modules plus a vendored copy of Three.js (`vendor/`).
 - **Low resolution renderer.** Draws small and scales up with sharp pixels, with fog and soft textures.
 - **Tracks from data.** A closed centerline path plus width, height, bank and surface along the lap. The engine builds the road, land, curbs, walls, ramps, bridges, trees, signs and sky, and tracks each kart's progress.
 - **Tracks from maps.** Reads a lap drawn in Google Earth (KMZ or KML), QGIS or ArcGIS Pro (GeoJSON).
-- **Arcade kart physics.** Three weight classes, three drift levels with a boost on release, hills, jumps, tricks, ten road surfaces, wall bounces, off-road slowdown, kart-to-kart bumps.
-- **CPU racers.** Follow the track, slow for corners, shift lanes around slower karts, mild catch-up.
+- **Arcade kart physics.** Three weight classes, three drift levels with a boost on release, hills, jumps, tricks, chained boosts, slipstream, sixteen road surfaces, wall bounces, off-road slowdown, kart-to-kart bumps.
+- **CPU racers.** Slide through corners for boosts, take shortcuts, dodge hazards and traffic, wait for trains. To keep races close, a CPU drives better or worse. Its kart never gets faster, and the help fades out near the finish.
+- **Shortcuts and forks.** Extra roads that leave the lap and rejoin it, some open only on certain laps.
+- **Moving things.** Traffic, trains, animals, presses, wrecking balls and flying saucers from a list of paths and timings.
+- **Race rules.** Ghosts, pothole filling, rivals, bosses with their own items.
+- **Track looks.** Time of day, stars, snow and leaves, lakes and rivers, roofs, and scenery that changes each lap.
+- **Items.** Twelve, with a waiting period after the CPUs hit the player.
+- **Sound.** Engine, tires, effects and a song per track, all synthesized. No audio files.
 - **Sprite racers.** A 3D model of each racer is baked into a 16-angle sprite sheet at startup, then shown as a billboard that turns as you circle it.
 - **Race manager.** Countdown, laps, positions, results, chase camera, drift sparks.
 - **Input.** Keyboard, plus landscape touch controls (thumb steering on the left, GAS, DRIFT and BRAKE on the right). Holding DRIFT keeps the throttle on, so one thumb can slide from GAS to DRIFT.
@@ -63,6 +69,11 @@ Touch control styles live in the game's CSS (see `css/style.css` in Muncie-Kart 
 | `src/check.js` | Measures a track and has robots drive it |
 | `src/physics.js` | Kart state and arcade driving, three weight classes |
 | `src/ai.js` | CPU driver |
+| `src/items.js` | Items, item boxes, boost pads, coins, road hazards |
+| `src/movers.js` | Things that move by themselves. The list of types is at the top of the file |
+| `src/extras.js` | Ghosts and potholes |
+| `src/audio.js`, `src/songs.js` | Sound effects, engine noise, and songs from short recipes |
+| `src/haptics.js` | Vibration |
 | `src/sprites.js` | Sprite baking, billboards, drift sparks |
 | `src/input.js` | Keyboard and touch input |
 | `src/race.js` | Race manager and chase camera |
@@ -81,4 +92,4 @@ node tools/import-track.mjs --to-kml my-track.js --at 40.2067,-85.3762 --out my-
 node test/import.mjs                                        # importer tests
 ```
 
-The road is a line, drawn in driving direction. Pins named `start`, `hill 40`, `height 40`, `jump`, `bank 15`, `dirt`, `width 70`, `items`, `boost`, `coins`, `oil`, `cones`, `sign HELLO`, `bridge start`, `bridge end`, `no walls` and `walls` add the rest. Any other named pin becomes a landmark. The full list is at the top of `src/import.js`. The importer rounds corners that are too sharp for karts and scales the lap to a set length (1 unit is about 1 meter, and heights are never scaled).
+The road is a line, drawn in driving direction. Pins named `start`, `hill 40`, `height 40`, `jump`, `bank 15`, `dirt`, `width 70`, `items`, `boost`, `coins`, `oil`, `cones`, `sign HELLO`, `bridge start`, `bridge end`, `no walls` and `walls` add the rest. Any other named pin becomes a landmark. A second line named `shortcut` (or `shortcut dirt`), with both ends touching the road, becomes a shortcut. The full list is at the top of `src/import.js`. The importer rounds corners that are too sharp for karts and scales the lap to a set length (1 unit is about 1 meter, and heights are never scaled).
