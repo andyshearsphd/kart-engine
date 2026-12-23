@@ -125,6 +125,10 @@ export class CpuDriver {
 
     const lazy = lerp(0.885, 1, pace);
     const target = kart.cls.max * S * kart.speedMul * lazy * (1 - lerp(0.34, 0.2, pace) * clamp(corner / 1.1, 0, 1)) * (1 + Math.max(0, kart.hillBoost));
+    // Careful near an edge with nothing beyond it.
+    const edge = !track.isBranch && (track.open[i] || track.open[j % track.N]);
+    if (edge && !kart.air) drift = false;
+    if (edge && Math.abs(kart.lat) > track.hw[i] * 0.72) steer = clamp(steer - Math.sign(kart.lat) * 0.35, -1, 1);
     let gas = kart.spd < target || kart.boostT > 0;
     let brake = kart.spd > target * 1.2 && kart.spd > 12 * S && !kart.boostT;
     if (stop) { gas = false; brake = kart.spd > 1.5 * S; drift = false; }

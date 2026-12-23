@@ -54,6 +54,7 @@ export function measureTrack(t) {
 export function robotRace(t, { speedScale = 1.4, laps = 2, maxTime = 400 } = {}) {
   const classes = ['light', 'medium', 'heavy', 'medium', 'light', 'heavy', 'medium', 'light'];
   const taken = t.branches.map(() => 0);
+  for (const b of t.branches) b.live = true;
   const karts = classes.map((cls, k) => {
     const kart = new Kart({ id: `robot${k}`, cls, speedScale });
     const s = t.gridSlot(k);
@@ -116,7 +117,7 @@ export function checkTrack(def, opts = {}) {
   });
   if (race.broken) problems.push({ f: 0, text: 'A robot kart broke the physics here. That is an engine bug, not your drawing.' });
   if (race.finished < race.robots) problems.push({ f: 0, text: `Only ${race.finished} of ${race.robots} robot karts finished.` });
-  if (race.respawns > 2) problems.push({ f: 0, text: `Robot karts got stuck or fell off ${race.respawns} times.` });
+  if (race.respawns > (def.open?.length ? race.robots : 0)) problems.push({ f: 0, text: `Robot karts got stuck or fell off ${race.respawns} times.` });
   const items = { ...t.autoItems(), ...(def.items || {}) };
   if (!items.boxes.length) problems.push({ f: 0, text: 'There is no room for item boxes on this lap.' });
   return { ok: problems.length === 0, track: t, measure, race, problems };

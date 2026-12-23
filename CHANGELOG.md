@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Moving things can use map coordinates (`line`), stay on one stretch (`range`), or have harmless cars in a train (`through`). CPU karts find every place a train crosses the road and wait there.
+- The track tester drives shortcuts that only open on later laps, and allows a few falls on tracks with open edges.
+- CPU karts stop sliding and stay off the outside line beside an open edge.
+- `isClear` keeps trees and roadside things out of water and off `keepOff` lines.
+
 ## 0.5.0
 
 - **Shortcuts and forks.** `branches` on a track: a second road with its own width, height, surface, ramps and laps. Karts, items, shots and CPUs all follow whichever road they are on (`track.locate`, `kart.tr`).
