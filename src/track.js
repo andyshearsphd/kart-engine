@@ -43,15 +43,19 @@ export class Track extends TrackData {
   // ---------- placing things ----------
 
   /** Sit an object on the road, tilted with the hill and the bank. Its -Z faces down the road. */
-  pose(obj, i, lat = 0, lift = 0) {
-    i = mod(i, this.N);
-    const right = new THREE.Vector3(this.nx[i], this.bank[i], this.nz[i]).normalize();
-    const s = this.onRamp[i] ? 0 : this.slope[i];
-    const back = new THREE.Vector3(-this.tx[i], -s, -this.tz[i]).normalize();
+  pose(obj, i, lat = 0, lift = 0, road = this) {
+    if (road !== this) return this._pose(road, obj, i, lat, lift);
+    return this._pose(this, obj, mod(i, this.N), lat, lift);
+  }
+
+  _pose(P, obj, i, lat, lift) {
+    const right = new THREE.Vector3(P.nx[i], P.bank[i], P.nz[i]).normalize();
+    const s = P.onRamp[i] ? 0 : P.slope[i];
+    const back = new THREE.Vector3(-P.tx[i], -s, -P.tz[i]).normalize();
     const up = new THREE.Vector3().crossVectors(back, right).normalize();
     back.crossVectors(right, up).normalize();
     obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, back));
-    obj.position.set(this.px[i] + this.nx[i] * lat, this.heightAt(i, 0, lat) + lift, this.pz[i] + this.nz[i] * lat);
+    obj.position.set(P.px[i] + P.nx[i] * lat, P.heightAt(i, 0, lat) + lift, P.pz[i] + P.nz[i] * lat);
     return obj;
   }
 
@@ -73,6 +77,11 @@ export class Track extends TrackData {
       const out = [];
       const step = Math.max(1, Math.round(10 / this.ds));
       for (let i = 0; i < this.N; i += step) if (!this.bridge[i]) out.push(this.px[i], this.pz[i], this.base[i], this.wallAt(i), this.base[i] - Math.abs(this.bank[i]) * this.wallAt(i));
+      for (const B of this.branches) {
+        if (B.def.bridge) continue;
+        const st = Math.max(1, Math.round(8 / B.ds));
+        for (let i = B.head; i < B.N - B.tail; i += st) out.push(B.px[i], B.pz[i], B.base[i], B.wallAt(i), B.base[i]);
+      }
       this._land = Float32Array.from(out);
       this._landLow = this.bounds.minY;
     }
@@ -91,9 +100,55 @@ export class Track extends TrackData {
       sy += w * L[k + 2];
       if (d2 < near) { near = d2; nearY = L[k + 4]; wall = L[k + 3]; }
     }
+    let land = sy / sw;
+    // Lakes and rivers cut into the land.
+    for (const W of this.def.water || []) {
+      let d;
+      if (W.path) {
+        d = Infinity;
+        for (let k = 0; k < W.path.length - 1; k++) {
+          const [ax, az] = W.path[k];
+          const [bx, bz] = W.path[k + 1];
+          const l2 = (bx - ax) ** 2 + (bz - az) ** 2;
+          const u = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / l2));
+          d = Math.min(d, Math.hypot(x - ax - (bx - ax) * u, z - az - (bz - az) * u));
+        }
+        d = W.w / 2 - d;
+      } else d = (1 - Math.hypot((x - W.x) / W.rx, (z - W.z) / W.rz)) * Math.min(W.rx, W.rz);
+      if (d > -14) {
+        const y = W.y - 5;
+        const cut = smoothstep((d + 14) / 18);
+        land = Math.min(land, lerp(Math.max(land, y), y, cut));
+        if (d > 2 && Math.sqrt(near) > wall + 2) return Math.min(land, y);
+      }
+    }
     // Hug the road closely beside it, a little lower so the land never pokes through.
     const t = smoothstep((Math.sqrt(near) - wall - 8) / 70);
-    return lerp(nearY - 1, sy / sw, t);
+    return lerp(nearY - 1, land, t);
+  }
+
+  /** True when nothing drivable is within `margin` units of this spot. */
+  isClear(x, z, margin = 2.5) {
+    for (const P of [this, ...this.branches]) {
+      for (let k = 0; k < P.N; k += 3) {
+        const dx = x - P.px[k];
+        const dz = z - P.pz[k];
+        const m = P.wallAt(k) + margin;
+        if (dx * dx + dz * dz < m * m) return false;
+      }
+    }
+    // Keep out of the water and off anything the track lists in keepOff (rail lines and so on).
+    for (const W of [...(this.def.water || []), ...(this.def.keepOff || [])]) {
+      if (W.path) {
+        for (let k = 0; k < W.path.length - 1; k++) {
+          const [ax, az] = W.path[k];
+          const [bx, bz] = W.path[k + 1];
+          const u = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2)));
+          if (Math.hypot(x - ax - (bx - ax) * u, z - az - (bz - az) * u) < W.w / 2 + margin + 2) return false;
+        }
+      } else if (Math.hypot((x - W.x) / (W.rx + margin + 2), (z - W.z) / (W.rz + margin + 2)) < 1) return false;
+    }
+    return true;
   }
 
   // ---------- scene ----------
@@ -109,6 +164,10 @@ export class Track extends TrackData {
     scene.fog = new THREE.Fog(T.fog, T.fogNear, T.fogFar);
     scene.background = new THREE.Color(T.fog);
     this._ticks = [];
+    this._lapGroups = [];
+    this._tinted = new Set();
+    this._rampMat = null;
+    this._grassTex = null;
 
     const skyTex = canvasTexture(4, 256, (ctx, w, h) => {
       const g = ctx.createLinearGradient(0, 0, 0, h);
@@ -126,13 +185,18 @@ export class Track extends TrackData {
     sky.frustumCulled = false;
     group.add(sky);
     this.sky = sky;
-    this._addClouds(group);
+    if (T.stars) this._addStars();
+    if (T.clouds !== false) this._addClouds(group);
 
     const grass = this._grassTexture();
     this._addLand(group, grass);
-    this._addRoad(group, grass);
+    this._roadGroup = new THREE.Group();
+    group.add(this._roadGroup);
+    this._addRoad(this._roadGroup, grass);
     this._addWalls(group);
     this._addBridges(group);
+    this._addWater(group);
+    this._addRoofs(group);
     this._addStartLine(group);
     this._addBanner(group);
     if (this.def.decorate) {
@@ -142,7 +206,101 @@ export class Track extends TrackData {
     this._addTrees(group, this.def.trees ?? 200, this.def.seed ?? 5);
     if (this.def.posts !== false) this._addPosts(group);
     this._addSigns(group, this.def.signs || ['MUNCIE', 'GO!']);
+    if (T.particles) this._addParticles(group, T.particles);
+    this._tint(group);
+    this.group = group;
+    this.showLap(1);
     return group;
+  }
+
+  // Sunset, night and so on: everything the light would touch gets multiplied by theme.tint.
+  // A material with userData.glow keeps its own color, for lamps, neon and signs.
+  _tint(group) {
+    const T = this.theme;
+    if (!T.tint) return;
+    const tint = new THREE.Color(T.tint);
+    const seen = this._tinted || (this._tinted = new Set());
+    group.traverse((o) => {
+      for (const m of [].concat(o.material || [])) {
+        if (seen.has(m) || m.userData.glow || m.fog === false || !m.color) continue;
+        seen.add(m);
+        m.color.multiply(tint);
+      }
+    });
+  }
+
+  /** Tint something added later, like traffic. */
+  tint(obj) {
+    this._tint(obj);
+    return obj;
+  }
+
+  /** Swap in whatever this lap changes: surfaces from def.byLap, groups from lapGroup(). */
+  showLap(n) {
+    for (const g of this._lapGroups || []) g.obj.visible = g.laps.includes(n);
+    const by = this.def.byLap;
+    if (by && by[n]?.surfaces && n > 1) {
+      const old = this._roadGroup;
+      old.traverse((o) => o.geometry?.dispose());
+      this.group.remove(old);
+      this._roadGroup = new THREE.Group();
+      this.group.add(this._roadGroup);
+      this._addRoad(this._roadGroup, this._grassTex || (this._grassTex = this._grassTexture()));
+      this._tint(this._roadGroup);
+    }
+  }
+
+  /** A group that only shows on these laps. */
+  lapGroup(laps) {
+    const obj = new THREE.Group();
+    this._lapGroups = this._lapGroups || [];
+    this._lapGroups.push({ obj, laps });
+    return obj;
+  }
+
+  // Snow, fireflies, leaves, confetti: a box of points that travels with the camera.
+  _addParticles(group, o) {
+    const n = o.n ?? 260;
+    const R = o.range ?? 46;
+    const H = o.height ?? 26;
+    const rng = makeRng(31);
+    const pos = new Float32Array(n * 3);
+    const col = new Float32Array(n * 3);
+    const cols = (o.colors || [0xffffff]).map((c) => new THREE.Color(c));
+    for (let k = 0; k < n; k++) {
+      pos[k * 3] = (rng() - 0.5) * 2 * R;
+      pos[k * 3 + 1] = rng() * H;
+      pos[k * 3 + 2] = (rng() - 0.5) * 2 * R;
+      const c = cols[k % cols.length];
+      col.set([c.r, c.g, c.b], k * 3);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const mat = new THREE.PointsMaterial({ size: o.size ?? 0.35, vertexColors: true, transparent: true, opacity: o.opacity ?? 0.95, depthWrite: false });
+    mat.userData.glow = true;
+    const pts = new THREE.Points(g, mat);
+    pts.frustumCulled = false;
+    group.add(pts);
+    const fall = o.fall ?? 5;
+    const drift = o.drift ?? 1.2;
+    let t = 0;
+    this._ticks.push((dt) => {
+      const c = this._cam || { x: this.px[0], y: this.py[0], z: this.pz[0] };
+      t += dt;
+      const y0 = c.y - 6;
+      for (let k = 0; k < n; k++) {
+        let x = pos[k * 3] + Math.sin(t * 0.9 + k) * drift * dt;
+        let y = pos[k * 3 + 1] - fall * dt + (o.float ? Math.sin(t * 1.3 + k * 1.7) * o.float * dt : 0);
+        let z = pos[k * 3 + 2] + Math.cos(t * 0.7 + k * 1.3) * drift * dt;
+        x = c.x + mod(x - c.x + R, 2 * R) - R;
+        z = c.z + mod(z - c.z + R, 2 * R) - R;
+        y = y0 + mod(y - y0, H);
+        pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
+      }
+      if (o.blink) mat.opacity = 0.55 + 0.4 * Math.sin(t * 3);
+      g.attributes.position.needsUpdate = true;
+    });
   }
 
   /** Move anything on the track that moves. */
@@ -152,6 +310,7 @@ export class Track extends TrackData {
 
   updateSky(camPos) {
     if (this.sky) this.sky.position.copy(camPos);
+    this._cam = camPos;
   }
 
   _grassTexture() {
@@ -253,6 +412,45 @@ export class Track extends TrackData {
           case 'gravel':
             speckle(ctx, w, h, 23, 700, 0.28, 0.2);
             break;
+          case 'belt':
+            for (let y = 0; y < h; y += 8) {
+              ctx.fillStyle = y % 16 ? '#3c4152' : '#565d72';
+              ctx.fillRect(0, y, w, 7);
+            }
+            ctx.fillStyle = '#ffd23f';
+            for (const x of [14, 46]) { ctx.beginPath(); ctx.moveTo(x - 7, 40); ctx.lineTo(x, 26); ctx.lineTo(x + 7, 40); ctx.closePath(); ctx.fill(); }
+            break;
+          case 'metal':
+            for (let y = 0; y < h; y += 8) for (let x = (y % 16) / 2; x < w; x += 8) {
+              ctx.fillStyle = 'rgba(255,255,255,0.35)';
+              ctx.fillRect(x, y, 4, 2);
+              ctx.fillStyle = 'rgba(20,25,45,0.3)';
+              ctx.fillRect(x, y + 2, 4, 1);
+            }
+            break;
+          case 'tile':
+            for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+              ctx.fillStyle = (x + y) % 2 ? T.tileA || '#f5efe2' : T.tileB || '#e39aa0';
+              ctx.fillRect(x * 16, y * 16, 15, 15);
+            }
+            ctx.fillStyle = 'rgba(255,255,255,0.35)';
+            ctx.fillRect(10, 0, 5, h);
+            ctx.fillRect(44, 0, 3, h);
+            break;
+          case 'rubble':
+            speckle(ctx, w, h, 29, 300, 0.25, 0.25);
+            for (let k = 0; k < 26; k++) {
+              ctx.fillStyle = ['#c9c1b5', '#8b8176', '#b5543f', '#e8e0cf'][Math.floor(rng() * 4)];
+              ctx.fillRect(rng() * w, rng() * h, 3 + rng() * 6, 2 + rng() * 5);
+            }
+            break;
+          case 'turf':
+            for (let y = 0; y < h; y += 16) { ctx.fillStyle = y % 32 ? '#66cf62' : '#50b550'; ctx.fillRect(0, y, w, 16); }
+            speckle(ctx, w, h, 27, 160, 0.12, 0.08);
+            ctx.fillStyle = 'rgba(255,255,255,0.75)';
+            ctx.fillRect(2, 0, 3, h / 2);
+            ctx.fillRect(w - 5, 0, 3, h / 2);
+            break;
           case 'sand':
             for (let y = 0; y < h; y += 8) {
               ctx.fillStyle = 'rgba(170,125,50,0.25)';
@@ -299,7 +497,13 @@ export class Track extends TrackData {
   }
 
   // Split the lap into stretches where key(i) stays the same: [{ from, n, key }].
-  _runs(key) {
+  _runs(key, P = this) {
+    if (P.isBranch) {
+      const out = [];
+      let from = 0;
+      for (let i = 1; i < P.N; i++) if (i === P.N - 1 || key(i) !== key(from)) { out.push({ from, n: i - from, key: key(from) }); from = i; }
+      return out;
+    }
     const N = this.N;
     const first = key(0);
     let start = -1;
@@ -319,8 +523,8 @@ export class Track extends TrackData {
 
   // A strip that follows the road. a and b give the left and right edges at each sample,
   // ya and yb their height above the road.
-  _strip(group, run, { a, b, ya = 0, yb = 0, absY = null, tile = 16, u = 1 }, material) {
-    const { N, px, pz, nx, nz, ds } = this;
+  _strip(group, run, { a, b, ya = 0, yb = 0, absY = null, tile = 16, u = 1 }, material, P = this) {
+    const { N, px, pz, nx, nz, ds } = P;
     const pos = [];
     const uv = [];
     const idx = [];
@@ -329,8 +533,8 @@ export class Track extends TrackData {
       const v = ((run.from + k) * ds) / tile;
       const la = a(j);
       const lb = b(j);
-      const ha = this.py[j] + la * this.bank[j] + ya;
-      const hb = absY ? absY(j, lb) : this.py[j] + lb * this.bank[j] + yb;
+      const ha = P.py[j] + la * P.bank[j] + ya;
+      const hb = absY ? absY(j, lb) : P.py[j] + lb * P.bank[j] + yb;
       pos.push(px[j] + nx[j] * la, ha, pz[j] + nz[j] * la);
       uv.push(0, v);
       pos.push(px[j] + nx[j] * lb, hb, pz[j] + nz[j] * lb);
@@ -352,10 +556,10 @@ export class Track extends TrackData {
 
   _addRoad(group, grass) {
     const T = this.theme;
-    const whole = { from: 0, n: this.N };
     const mats = {};
     const matFor = (s) => (mats[s] = mats[s] || new THREE.MeshBasicMaterial({ map: this._surfaceTexture(s), side: THREE.DoubleSide }));
-    for (const run of this._runs((i) => (this.onRamp[i] ? 'ramp' : this.surf[i]))) {
+    for (const run of this._runs((i) => (this.hidden[i] ? null : this.onRamp[i] ? 'ramp' : this.surf[i]))) {
+      if (!run.key) continue;
       const mat = run.key === 'ramp' ? this._rampMaterial() : matFor(run.key);
       this._strip(group, run, { a: (i) => -this.hw[i], b: (i) => this.hw[i], ya: 0.06, yb: 0.06, tile: run.key === 'ramp' ? 7 : 16 }, mat);
     }
@@ -371,17 +575,20 @@ export class Track extends TrackData {
       { repeat: true, nearest: true }
     );
     const curb = new THREE.MeshBasicMaterial({ map: curbTex, side: THREE.DoubleSide });
-    for (const run of this._runs((i) => (SURFACES[this.surf[i]].curb ? 'curb' : this.surf[i]))) {
-      const mat = run.key === 'curb' ? curb : matFor(run.key);
-      for (const s of [-1, 1]) {
+    for (const s of [-1, 1]) {
+      const gap = s < 0 ? this.gapL : this.gapR;
+      for (const run of this._runs((i) => (gap[i] || this.hidden[i] ? null : SURFACES[this.surf[i]].curb ? 'curb' : this.surf[i]))) {
+        if (!run.key) continue;
+        const mat = run.key === 'curb' ? curb : matFor(run.key);
         this._strip(group, run, { a: (i) => s * this.hw[i], b: (i) => s * (this.hw[i] + this.curbW), ya: 0.08, yb: run.key === 'curb' ? 0.08 : 0.02, tile: run.key === 'curb' ? 4 : 16, u: run.key === 'curb' ? 1 : 0.1 }, mat);
       }
     }
     // Grass from the curb to the wall, then a bank down to the land outside.
     const g2 = new THREE.MeshBasicMaterial({ map: grass, side: THREE.DoubleSide });
     for (const s of [-1, 1]) {
-      this._strip(group, whole, { a: (i) => s * (this.hw[i] + this.curbW), b: (i) => s * this.wallAt(i), tile: 14, u: 0.32 }, g2);
-      for (const run of this._runs((i) => this.bridge[i])) {
+      for (const run of this._runs((i) => this.hidden[i])) if (!run.key) this._strip(group, run, { a: (i) => s * (this.hw[i] + this.curbW), b: (i) => s * this.wallAt(i), tile: 14, u: 0.32 }, g2);
+      const gap = s < 0 ? this.gapL : this.gapR;
+      for (const run of this._runs((i) => this.bridge[i] || gap[i])) {
         if (run.key) continue;
         this._strip(group, run, {
           a: (i) => s * this.wallAt(i),
@@ -390,6 +597,42 @@ export class Track extends TrackData {
           tile: 14,
           u: 0.93,
         }, g2);
+      }
+    }
+    for (const B of this.branches) this._addBranchRoad(group, B, matFor, curb, g2);
+    // Belts and running water move.
+    for (const [name, m] of Object.entries(mats)) {
+      const k = this.surf.indexOf(name);
+      const v = name === 'water' ? 5 : name === 'belt' && k >= 0 ? this.pushA[Math.min(this.N - 1, k + 12)] : 0;
+      if (v) this._ticks.push((dt) => { m.map.offset.y -= (v * dt) / 16; });
+    }
+  }
+
+  // A branch lies just under the main road where they overlap, and has its own edges elsewhere.
+  _addBranchRoad(group, B, matFor, curb, verge) {
+    const under = (m) => { const c = m.clone(); c.polygonOffset = true; c.polygonOffsetFactor = 1; c.polygonOffsetUnits = 2; return c; };
+    const whole = { from: 0, n: B.N - 1 };
+    for (const run of this._runs((i) => (B.onRamp[i] ? 'ramp' : B.surf[i]), B)) {
+      const mat = run.key === 'ramp' ? this._rampMaterial() : under(matFor(run.key));
+      this._strip(group, run, { a: (i) => -B.hw[i], b: (i) => B.hw[i], ya: 0.045, yb: 0.045, tile: run.key === 'ramp' ? 7 : 16 }, mat, B);
+    }
+    const low = under(verge);
+    for (const s of [-1, 1]) {
+      const gap = s < 0 ? B.gapL : B.gapR;
+      this._strip(group, whole, { a: (i) => s * (B.hw[i] - 0.05), b: (i) => s * B.wallAt(i), ya: -0.02, yb: -0.02, tile: 14, u: 0.25 }, low, B);
+      for (const run of this._runs((i) => (gap[i] ? null : SURFACES[B.surf[i]].curb ? 'curb' : null), B)) {
+        if (run.key) this._strip(group, run, { a: (i) => s * B.hw[i], b: (i) => s * (B.hw[i] + B.curbW), ya: 0.07, yb: 0.07, tile: 4 }, curb, B);
+      }
+      if (B.def.bridge) continue;
+      for (const run of this._runs((i) => !!gap[i], B)) {
+        if (run.key) continue;
+        this._strip(group, run, {
+          a: (i) => s * B.wallAt(i),
+          b: (i) => s * (B.wallAt(i) + 9),
+          absY: (i, lat) => Math.min(this.terrainY(B.px[i] + B.nx[i] * lat, B.pz[i] + B.nz[i] * lat), B.base[i] + 0.5) - 0.7,
+          tile: 14,
+          u: 0.64,
+        }, low, B);
       }
     }
   }
@@ -447,6 +690,23 @@ export class Track extends TrackData {
           ctx.fillRect(9, 0, 4, h);
           ctx.fillRect(21, 0, 4, h);
           for (let y = 0; y < h; y += 8) ctx.fillRect(0, y, 29, 5);
+        } else if (style === 'rail') {
+          ctx.clearRect(0, 0, w, h);
+          ctx.fillStyle = T.wallA;
+          ctx.fillRect(20, 0, 9, h);
+          ctx.fillStyle = T.wallB;
+          ctx.fillRect(23, 0, 3, h);
+          for (let y = 0; y < h; y += 16) { ctx.fillStyle = '#4a4a58'; ctx.fillRect(0, y, 21, 4); }
+        } else if (style === 'glass') {
+          ctx.fillStyle = '#bfe9f5';
+          ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(6, 4, 5, 10);
+          ctx.fillRect(14, 8, 3, 12);
+          ctx.fillStyle = T.wallA;
+          ctx.fillRect(27, 0, 5, h);
+          ctx.fillRect(0, 0, 4, h);
+          ctx.fillRect(0, 0, w, 2);
         } else if (style === 'tires') {
           ctx.fillStyle = '#20202a';
           ctx.fillRect(0, 0, w, h);
@@ -470,25 +730,33 @@ export class Track extends TrackData {
 
   _addWalls(group) {
     const zones = this.def.walls || [];
-    const style = (i) => {
-      if (this.open[i]) return null;
+    const style = (s) => (i) => {
+      if (this.open[i] || (s < 0 ? this.gapL : this.gapR)[i]) return null;
       const f = i / this.N;
       for (const z of zones) if (mod(f - z.from, 1) <= mod(z.to - z.from, 1)) return z.style;
       return this.theme.wall;
     };
     const mats = {};
-    for (const run of this._runs(style)) {
-      if (!run.key) continue;
-      const mat = (mats[run.key] = mats[run.key] || new THREE.MeshBasicMaterial({ map: this._wallTexture(run.key), side: THREE.DoubleSide, alphaTest: run.key === 'fence' ? 0.5 : 0 }));
-      const tile = run.key === 'hay' ? 4 : run.key === 'fence' ? 6 : 3;
-      for (const s of [-1, 1]) this._strip(group, run, { a: (i) => s * this.wallAt(i), b: (i) => s * this.wallAt(i), ya: -0.1, yb: 1.6, tile }, mat);
+    const matOf = (key) => (mats[key] = mats[key] || new THREE.MeshBasicMaterial({ map: this._wallTexture(key), side: THREE.DoubleSide, alphaTest: key === 'fence' || key === 'rail' ? 0.5 : 0 }));
+    const tileOf = (key) => (key === 'hay' ? 4 : key === 'fence' || key === 'rail' ? 6 : key === 'glass' ? 8 : 3);
+    for (const s of [-1, 1]) {
+      for (const run of this._runs(style(s))) {
+        if (run.key && run.key !== 'none') this._strip(group, run, { a: (i) => s * this.wallAt(i), b: (i) => s * this.wallAt(i), ya: -0.1, yb: 1.6, tile: tileOf(run.key) }, matOf(run.key));
+      }
+      for (const B of this.branches) {
+        const gap = s < 0 ? B.gapL : B.gapR;
+        const key = B.def.wall || this.theme.wall;
+        for (const run of this._runs((i) => !gap[i] && !B.open[i], B)) {
+          if (run.key && key !== 'none') this._strip(group, run, { a: (i) => s * B.wallAt(i), b: (i) => s * B.wallAt(i), ya: -0.1, yb: 1.6, tile: tileOf(key) }, matOf(key), B);
+        }
+      }
     }
   }
 
   // Raised road: a deck edge on each side and pillars down to the land.
   _addBridges(group) {
     const side = new THREE.MeshBasicMaterial({ color: 0x7c6f94, side: THREE.DoubleSide });
-    for (const run of this._runs((i) => this.bridge[i])) {
+    for (const run of this._runs((i) => this.bridge[i] && !this.hidden[i])) {
       if (!run.key) continue;
       for (const s of [-1, 1]) this._strip(group, run, { a: (i) => s * this.wallAt(i), b: (i) => s * this.wallAt(i), ya: 0, yb: -1.8 }, side);
       this._strip(group, run, { a: (i) => -this.wallAt(i), b: (i) => this.wallAt(i), ya: -1.8, yb: -1.8 }, side);
@@ -513,6 +781,77 @@ export class Track extends TrackData {
           p.position.set(x, y0 + h / 2, z);
           group.add(p);
         }
+      }
+    }
+  }
+
+  _addWater(group) {
+    if (!this.def.water?.length) return;
+    const T = this.theme;
+    const tex = canvasTexture(64, 64, (ctx, w, h) => {
+      ctx.fillStyle = T.water || '#3aa0e0';
+      ctx.fillRect(0, 0, w, h);
+      const rng = makeRng(8);
+      for (let k = 0; k < 22; k++) {
+        ctx.fillStyle = k % 3 ? 'rgba(255,255,255,0.28)' : 'rgba(0,30,90,0.16)';
+        ctx.fillRect(rng() * w, Math.floor(rng() * h), 8 + rng() * 14, 2);
+      }
+    }, { repeat: true });
+    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+    for (const W of this.def.water) {
+      const pos = [];
+      const uv = [];
+      const idx = [];
+      const put = (x, z) => { pos.push(x, W.y, z); uv.push(x / 22, z / 22); };
+      if (W.path) {
+        W.path.forEach(([x, z], k) => {
+          const a = W.path[Math.max(0, k - 1)];
+          const b = W.path[Math.min(W.path.length - 1, k + 1)];
+          const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          const nx = (-(b[1] - a[1]) / l) * (W.w / 2 + 6);
+          const nz = ((b[0] - a[0]) / l) * (W.w / 2 + 6);
+          put(x - nx, z - nz);
+          put(x + nx, z + nz);
+          if (k) idx.push(k * 2 - 2, k * 2, k * 2 - 1, k * 2 - 1, k * 2, k * 2 + 1);
+        });
+      } else {
+        put(W.x, W.z);
+        for (let k = 0; k <= 40; k++) { const a = (k / 40) * Math.PI * 2; put(W.x + Math.cos(a) * W.rx, W.z + Math.sin(a) * W.rz); if (k) idx.push(0, k + 1, k); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setIndex(idx);
+      group.add(new THREE.Mesh(g, mat));
+    }
+    this._ticks.push((dt) => { tex.offset.y += dt * 0.05; tex.offset.x += dt * (T.flow ?? 0.03); });
+  }
+
+  // def.roofs: [{ from, to, h, wall, color, light, laps }] puts a stretch indoors.
+  _addRoofs(group) {
+    for (const R of this.def.roofs || []) {
+      const out = R.laps ? this.lapGroup(R.laps) : group;
+      if (out !== group) group.add(out);
+      const a = Math.round(mod(R.from, 1) * this.N);
+      const span = R.from === 0 && R.to === 1 ? this.N : Math.round(mod(R.to - R.from, 1) * this.N);
+      const run = { from: a, n: span };
+      const h = R.h ?? 14;
+      const top = canvasTexture(64, 64, (ctx, w, q) => {
+        ctx.fillStyle = R.color || '#e9e4da';
+        ctx.fillRect(0, 0, w, q);
+        ctx.fillStyle = R.beam || '#b9b2a6';
+        ctx.fillRect(0, 0, w, 5);
+        ctx.fillRect(0, 32, w, 3);
+        ctx.fillStyle = R.light || '#fff9d8';
+        ctx.fillRect(22, 10, 20, 18);
+        ctx.fillRect(22, 40, 20, 18);
+      }, { repeat: true });
+      const m = new THREE.MeshBasicMaterial({ map: top, side: THREE.DoubleSide });
+      const wide = (i) => this.wallAt(i) + (R.over ?? 10);
+      this._strip(out, run, { a: (i) => -wide(i), b: wide, ya: h, yb: h, tile: 24 }, m);
+      if (R.wall) {
+        const side = new THREE.MeshBasicMaterial({ color: R.wall, side: THREE.DoubleSide });
+        for (const s of [-1, 1]) this._strip(out, run, { a: (i) => s * wide(i), b: (i) => s * wide(i), ya: -1, yb: h }, side);
       }
     }
   }
@@ -583,6 +922,23 @@ export class Track extends TrackData {
     group.add(holder);
   }
 
+  _addStars() {
+    const rng = makeRng(17);
+    const pos = [];
+    for (let k = 0; k < 420; k++) {
+      const a = rng() * Math.PI * 2;
+      const e = 0.06 + rng() * 1.3;
+      pos.push(Math.cos(a) * Math.cos(e) * 780, Math.sin(e) * 780, Math.sin(a) * Math.cos(e) * 780);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    this.sky.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 4.5, fog: false, transparent: true, depthWrite: false })));
+    const moon = new THREE.Mesh(new THREE.CircleGeometry(46, 24), new THREE.MeshBasicMaterial({ color: 0xfff6d5, fog: false, depthWrite: false }));
+    moon.position.set(-380, 330, -520);
+    moon.lookAt(0, 0, 0);
+    this.sky.add(moon);
+  }
+
   _addClouds(group) {
     const tex = canvasTexture(64, 32, (ctx, w, h) => {
       ctx.fillStyle = '#ffffff';
@@ -596,7 +952,7 @@ export class Track extends TrackData {
     for (let k = 0; k < 14; k++) {
       const a = rng() * Math.PI * 2;
       const r = 520 + rng() * 120;
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, fog: false, transparent: true, depthWrite: false }));
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: this.theme.cloud ?? 0xffffff, fog: false, transparent: true, depthWrite: false }));
       s.scale.set(140 + rng() * 80, 70 + rng() * 40, 1);
       s.position.set(Math.cos(a) * r, 150 + rng() * 120, Math.sin(a) * r);
       // Clouds ride with the sky dome so they never get closer.
@@ -616,11 +972,12 @@ export class Track extends TrackData {
     const tex = canvasTexture(64, 96, (ctx) => {
       ctx.fillStyle = '#7a4b24';
       ctx.fillRect(28, 60, 8, 36);
-      ctx.fillStyle = '#2b9a43';
+      const leaf = this.theme.treeTints ? ['#b8b8b8', '#dcdcdc', '#ffffff'] : ['#2b9a43', '#3fbf57', '#6fe07c'];
+      ctx.fillStyle = leaf[0];
       ctx.beginPath(); ctx.arc(32, 38, 26, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#3fbf57';
+      ctx.fillStyle = leaf[1];
       ctx.beginPath(); ctx.arc(26, 30, 17, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#6fe07c';
+      ctx.fillStyle = leaf[2];
       ctx.beginPath(); ctx.arc(22, 24, 8, 0, Math.PI * 2); ctx.fill();
     });
     // Two crossed planes in one geometry.
@@ -639,7 +996,7 @@ export class Track extends TrackData {
     const mat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
     const mesh = new THREE.InstancedMesh(geo, mat, count);
     mesh.frustumCulled = false;
-    const tints = [0xffffff, 0xe6ffb0, 0xffe3a6, 0xbfffd0];
+    const tints = this.theme.treeTints || [0xffffff, 0xe6ffb0, 0xffe3a6, 0xbfffd0];
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const e = new THREE.Euler();
@@ -656,13 +1013,7 @@ export class Track extends TrackData {
       const off = this.wallAt(i) + 3 + (rng() < 0.5 ? rng() * 9 : 6 + rng() * 70);
       const x = this.px[i] + this.nx[i] * off * side;
       const z = this.pz[i] + this.nz[i] * off * side;
-      let ok = true;
-      for (let k = 0; k < this.N; k += 3) {
-        const dx = x - this.px[k];
-        const dz = z - this.pz[k];
-        const m = this.wallAt(k) + 2.5;
-        if (dx * dx + dz * dz < m * m) { ok = false; break; }
-      }
+      let ok = this.isClear(x, z, 2.5);
       for (const c of clear) if (Math.hypot(x - c.x, z - c.z) < c.r) ok = false;
       if (!ok) continue;
       const s = 0.8 + rng() * 0.9;
@@ -695,6 +1046,7 @@ export class Track extends TrackData {
     for (let i = 0, k = 0; i < this.N && n < count; i += per, k++) {
       if (this.open[i] || this.bridge[i]) continue;
       for (const side of [-1, 1]) {
+        if ((side < 0 ? this.gapL : this.gapR)[i]) continue;
         const lat = side * (this.wallAt(i) + 1.4);
         m4.makeTranslation(this.px[i] + this.nx[i] * lat, this.base[i] + side * this.wallAt(i) * this.bank[i] + 1.2, this.pz[i] + this.nz[i] * lat);
         mesh.setMatrixAt(n, m4);
@@ -706,6 +1058,11 @@ export class Track extends TrackData {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     group.add(mesh);
+  }
+
+  _offBranches(x, z, margin = 6) {
+    for (const B of this.branches) for (let k = 0; k < B.N; k += 3) if (Math.hypot(x - B.px[k], z - B.pz[k]) < B.wallAt(k) + margin) return false;
+    return true;
   }
 
   /** A roadside billboard as a Group, ready for stand(). */
@@ -759,7 +1116,7 @@ export class Track extends TrackData {
       const side = k % 2 ? 1 : -1;
       const lat = side * (this.wallAt(i) + 5);
       const p = this.at(i / this.N, lat);
-      if (this._clearings().some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r)) continue;
+      if (this._clearings().some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r) || !this._offBranches(p.x, p.z)) continue;
       group.add(this.stand(this.makeSign(texts[k % texts.length], k), i / this.N, lat, -side * 0.35));
     }
   }

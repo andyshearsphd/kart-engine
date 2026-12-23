@@ -5,6 +5,8 @@ import { Kart } from './physics.js';
 import { CpuDriver } from './ai.js';
 import { KartSprite, Sparks } from './sprites.js';
 import { ItemSystem } from './items.js';
+import { MoverSystem } from './movers.js';
+import { Ghost, Potholes, Recorder } from './extras.js';
 import { SURFACES } from './surfaces.js';
 import { clamp, lerp, wrapAngle, makeRng } from './util.js';
 
@@ -13,9 +15,17 @@ export const STEP = 1 / 60;
 export class Race {
   /**
    * entries: [{ id, name, cls: 'light'|'medium'|'heavy', atlas, isPlayer }]
-   * The entry order is the grid order (pole position first).
+   * The entry order is the grid order (pole position first). An entry can add skill (0 to 1),
+   * rival: true, lane and shortcuts to shape its driver.
+   * difficulty: 0 to 1, how close and how sharp the CPU field is.
+   * models: builders for anything in track.def.movers.
+   * boxes: false leaves out the item boxes, for time trials.
+   * ghost: { data, atlas, cls } to race against. record: true keeps this run for next time.
+   * potholes: { filled: [...], live } shows potholes. When live, the player fills them.
+   * An entry can also have scale (a bigger kart) and gear: { every, items } (a boss that never
+   * runs out of its favorite items).
    */
-  constructor({ renderer, track, entries, input, laps, difficulty = 1, seed = 3, speedScale = 1, camera = {}, items = false, itemAggro = 0.55 }) {
+  constructor({ renderer, track, entries, input, laps, difficulty = 0.55, seed = 3, speedScale = 1, camera = {}, items = false, itemAggro = 0.55, models = {}, boxes = true, ghost = null, record = false, potholes = null }) {
     this.S = speedScale;
     this.camCfg = { dist: 8.6, height: 4.1, fov: 62, fovSpeed: 6, fovBoost: 8, ...camera };
     this.renderer = renderer;
@@ -39,17 +49,30 @@ export class Race {
       kart.entry = e;
       this.karts.push(kart);
       const sprite = new KartSprite(e.atlas);
+      sprite.size = e.scale ?? 1;
+      kart.big = e.scale ?? 1;
       sprite.addTo(this.scene);
       this.sprites.push(sprite);
       if (!e.isPlayer) {
-        this.drivers.set(kart, new CpuDriver({ skill: 0.935 + this.rng() * 0.045, lane: this.rng() * 1.2 - 0.6, seed: 10 + k }));
+        const skill = e.skill ?? clamp(difficulty * 0.75 + this.rng() * 0.3, 0, 1);
+        kart.rival = !!e.rival;
+        this.drivers.set(kart, new CpuDriver({ skill, lane: e.lane ?? this.rng() * 1.2 - 0.6, seed: 10 + k + Math.floor(this.rng() * 900), shortcuts: e.shortcuts ?? skill * 0.7 }));
       }
     });
     this.player = this.karts.find((k) => k.isPlayer) || this.karts[0];
-    this.autopilot = new CpuDriver({ skill: 0.9, lane: 0, seed: 77 });
+    this.autopilot = new CpuDriver({ skill: 0.6, lane: 0, seed: 77 });
+    this._spreadField();
     this.sparks = new Sparks();
     this.sparks.addTo(this.scene);
-    this.items = items ? new ItemSystem(this, { aggro: itemAggro, seed: seed + 88 }) : null;
+    this.items = items ? new ItemSystem(this, { aggro: itemAggro, seed: seed + 88, boxes }) : null;
+    track.setLap(1);
+    track.race = this;
+    this.movers = track.def.movers?.length ? new MoverSystem(this, track.def.movers, models, THREE) : null;
+    this.world = { items: this.items, movers: this.movers };
+    this.ghost = ghost ? new Ghost(ghost.data, ghost.atlas, this.scene, ghost.cls) : null;
+    this.recorder = record ? new Recorder() : null;
+    this.potholes = potholes ? new Potholes(this, potholes.filled, potholes.live) : null;
+    this._lapSeen = 1;
     this._prevItem = false;
     this._gasFrom = null; // countdown time when the player pressed gas and held it
 
@@ -129,9 +152,9 @@ export class Race {
     for (const kart of this.karts) {
       let inp;
       if (kart.isPlayer && !kart.finished) inp = input;
-      else if (kart.isPlayer && kart.finished) inp = this.autopilot.drive(kart, dt, this.track, this.karts);
-      else inp = this.drivers.get(kart).drive(kart, dt, this.track, this.karts, this.items);
-      this._catchUp(kart);
+      else if (kart.isPlayer && kart.finished) inp = this.autopilot.drive(kart, dt, this.track, this.karts, this.world);
+      else inp = this.drivers.get(kart).drive(kart, dt, this.track, this.karts, this.world);
+      this._slipstream(kart, dt);
       if (this.items && this.phase !== 'countdown') {
         if (kart.isPlayer && !kart.finished) {
           // A fresh press uses the item. Holding BRAKE throws or drops it backward.
@@ -159,6 +182,8 @@ export class Race {
         if (kart.drifting && !this._pd) this.events.push({ type: 'hop' });
         if (kart.drifting && kart.driftTier > this._pt) this.events.push({ type: 'tier', tier: kart.driftTier });
         if (kart.boostT > 0 && !(this._pb > 0)) this.events.push({ type: 'boost' });
+        if (kart.chain > (this._pc || 1)) this.events.push({ type: 'chain', n: kart.chain });
+        this._pc = Math.max(1, kart.chain);
         if (kart.note === 'trick') this.events.push({ type: 'trick' });
         if (kart.note === 'takeoff') this.events.push({ type: 'takeoff' });
         if (kart.note === 'rescue') this.events.push({ type: 'rescue' });
@@ -173,8 +198,22 @@ export class Race {
       }
       kart.note = null;
     }
+    if (this.phase !== 'countdown') {
+      this._pace(dt);
+      const lap = this.lap;
+      if (lap !== this._lapSeen) {
+        this._lapSeen = lap;
+        this.track.setLap(lap);
+        this.track.showLap?.(lap);
+        this.events.push({ type: 'lap', lap, last: lap === this.laps });
+      }
+    }
     this._collide();
     if (this.items && this.phase !== 'countdown') this.items.update(dt);
+    if (this.movers) this.movers.update(dt);
+    if (this.potholes) this.potholes.update(dt);
+    if (this.recorder && this.phase === 'racing') this.recorder.sample(this.player, this.time);
+    if (this.items && this.phase !== 'countdown') this._gear(dt);
     this._wrongWay(dt);
     this.sparks.dust(dt, this.karts, this.player);
     this.sparks.update(dt, this.player);
@@ -192,7 +231,7 @@ export class Race {
       else if (early <= 1.02) kind = 'good';
       if (kind === 'stall') p.stallT = 0.6;
       else {
-        p.boostT = kind === 'perfect' ? 1.3 : 0.7;
+        p.boost(kind === 'perfect' ? 1.3 : 0.7);
         p.spd = p.cls.max * S * (kind === 'perfect' ? 0.5 : 0.3);
       }
       this.events.push({ type: 'launch', kind });
@@ -200,21 +239,112 @@ export class Race {
     for (const k of this.karts) {
       if (k.isPlayer) continue;
       if (this.rng() < 0.35) {
-        k.boostT = 0.6;
+        k.boost(0.6);
         k.spd = k.cls.max * S * 0.28;
       }
     }
   }
 
-  // Gentle catch-up so the pack stays close without cheating hard.
-  _catchUp(kart) {
-    if (kart.isPlayer) {
-      kart.speedMul = 1;
+  // A boss keeps getting its favorite items.
+  _gear(dt) {
+    for (const k of this.karts) {
+      const g = k.entry.gear;
+      if (!g || k.finished || k.item || k.itemRollT > 0) continue;
+      k.gearT = (k.gearT ?? g.every * 0.6) - dt;
+      if (k.gearT > 0) continue;
+      k.gearT = g.every;
+      this.items._give(k, g.items[Math.floor(this.rng() * g.items.length)]);
+    }
+  }
+
+  // ---------- keeping it interesting ----------
+
+  // Each CPU gets a spot it would like to hold, in seconds ahead of or behind the player. Rivals
+  // want to be right there. The rest string out behind them.
+  _spreadField() {
+    const cpus = this.karts.filter((k) => !k.isPlayer);
+    const rivals = cpus.filter((k) => k.rival);
+    const rest = cpus.filter((k) => !k.rival);
+    const D = clamp(this.difficulty, 0, 1);
+    rivals.forEach((k, n) => { k.spot = lerp(-1.2, 1.1, D) - n * 1.1; });
+    rest.forEach((k, n) => { k.spot = lerp(-2.2, 0.2, D) - (n + 1) * lerp(1.5, 0.95, D); });
+  }
+
+  // Move each driver's pace toward what would put it on its spot. Help and handicap both fade out
+  // over the last fifth of the race, so the finish is honest.
+  _pace(dt) {
+    const p = this.player;
+    const lapTime = this.track.length / (34 * this.S);
+    const done = clamp(p.dist / this.laps, 0, 1);
+    const fade = clamp((1 - done) / 0.2, 0, 1);
+    for (const k of this.karts) {
+      const d = this.drivers.get(k);
+      if (!d) continue;
+      const ahead = (k.dist - p.dist) * lapTime; // seconds ahead of the player
+      const want = clamp(d.skill + ((k.spot ?? 0) - ahead) * 0.22, 0, 1);
+      const goal = lerp(d.skill, want, 0.25 + 0.75 * fade);
+      d.pace += (goal - d.pace) * Math.min(1, dt * 0.8);
+    }
+  }
+
+  // Tuck in close behind another kart for a moment to be pulled along, then sling past.
+  _slipstream(k, dt) {
+    k.draftWait = Math.max(0, k.draftWait - dt);
+    let on = false;
+    if (!k.air && !k.carry && !k.offroad && k.spd > 22 * this.S && k.draftWait <= 0 && this.phase !== 'countdown') {
+      const fx = -Math.sin(k.theta);
+      const fz = -Math.cos(k.theta);
+      for (const o of this.karts) {
+        if (o === k || o.spd < 18 * this.S || o.carry) continue;
+        const dx = o.x - k.x;
+        const dz = o.z - k.z;
+        const a = dx * fx + dz * fz;
+        if (a > 3 && a < 17 && Math.abs(dx * -fz + dz * fx) < 1.9 && Math.abs(o.y - k.y) < 2.5) { on = true; break; }
+      }
+    }
+    k.draftT = on ? k.draftT + dt : Math.max(0, k.draftT - dt * 2);
+    if (k.draftT > 1.15) {
+      k.draftT = 0;
+      k.draftWait = 2.5;
+      k.boost(0.75);
+      if (k.isPlayer) this.events.push({ type: 'slipstream' });
+    }
+  }
+
+  /** Spin, flatten or bounce a kart, whatever did it. Returns false if it was protected. */
+  hitKart(kart, kind, by = null) {
+    if (this.items) return this.items._hit(kart, kind, by);
+    if (kart.finished || kart.invulnT > 0 || kart.spinT > 0 || kart.flatT > 0) return false;
+    if (kind === 'flat') { kart.flatT = 1.5; kart.invulnT = 3.7; kart.spd *= 0.3; } else { kart.spinT = 1.1; kart.spinAng = 0; kart.invulnT = 3.3; }
+    kart._endDrift(true);
+    kart.boostT = 0;
+    if (kart.isPlayer) this.events.push({ type: 'hit', kind });
+    return true;
+  }
+
+  hitByMover(kart, m, nx, nz) {
+    const golden = kart.goldenT > 0;
+    if (m.hit === 'spin' || m.hit === 'flat') {
+      if (golden) return;
+      this.hitKart(kart, m.hit);
+      if (m.d.solid) { kart.kx += nx * 16; kart.kz += nz * 16; }
       return;
     }
-    const base = 1.0 * this.difficulty;
-    const gap = this.player.dist - kart.dist; // positive when CPU is behind the player
-    kart.speedMul = base * (1 + clamp(gap * 0.7, -0.05, 0.11));
+    if (m.hit === 'slow') {
+      if (golden) return;
+      kart.spd *= 0.55;
+      kart._endDrift(true);
+      if (kart.isPlayer) this.events.push({ type: 'cone', what: m.d.model });
+      return;
+    }
+    // Bounce off something bigger than you, and pick up some of its speed.
+    const heavy = golden ? 0.3 : 1;
+    kart.kx += nx * 20 * heavy + m.vx * 0.35 * heavy;
+    kart.kz += nz * 20 * heavy + m.vz * 0.35 * heavy;
+    kart.spd *= golden ? 0.95 : 0.42;
+    kart._endDrift(true);
+    if (!golden) { kart.boostT = 0; if (kart.coins > 0 && kart.invulnT <= 0) kart.coins--; }
+    if (kart.isPlayer) this.events.push({ type: 'crash', what: m.d.model });
   }
 
   _collide() {
@@ -225,8 +355,8 @@ export class Race {
         const B = ks[b];
         const dx = B.x - A.x;
         const dz = B.z - A.z;
-        if (Math.abs(A.y - B.y) > 2.2 || A.falling > 0 || B.falling > 0) continue;
-        const min = A.radius + B.radius;
+        if (Math.abs(A.y - B.y) > 2.2 || A.falling > 0 || B.falling > 0 || A.carry || B.carry) continue;
+        const min = A.radius * (A.big || 1) + B.radius * (B.big || 1);
         const d2 = dx * dx + dz * dz;
         if (d2 >= min * min || d2 < 1e-6) continue;
         const d = Math.sqrt(d2);
@@ -263,7 +393,8 @@ export class Race {
   _wrongWay(dt) {
     const p = this.player;
     const i = p.hint >= 0 ? p.hint : 0;
-    const dot = -Math.sin(p.psi) * this.track.tx[i] + -Math.cos(p.psi) * this.track.tz[i];
+    const t = p.tr || this.track;
+    const dot = -Math.sin(p.psi) * t.tx[i] + -Math.cos(p.psi) * t.tz[i];
     if (dot < -0.35 && p.spd > 4 * this.S) this._wrong += dt;
     else this._wrong = Math.max(0, this._wrong - dt * 2);
   }
@@ -275,7 +406,7 @@ export class Race {
     this.camYaw = p.psi;
     const fx = -Math.sin(this.camYaw);
     const fz = -Math.cos(this.camYaw);
-    this.camSlope = p.air ? 0 : this.track.slopeAt(p.hint >= 0 ? p.hint : 0);
+    this.camSlope = p.air ? 0 : (p.tr || this.track).slopeAt(p.hint >= 0 ? p.hint : 0);
     this.camPos.set(p.x - fx * this.camCfg.dist, 0, p.z - fz * this.camCfg.dist);
     this.camPos.y = this._cameraHeight(p);
     this._placeCamera(p, 1);
@@ -283,7 +414,8 @@ export class Race {
 
   // Ride above the road behind the kart, so hills tilt the view without hiding the kart.
   _cameraHeight(p) {
-    const behind = this.track.groundY(this.camPos.x, this.camPos.z, p.hint);
+    if (p.carry || p.falling > 0) return p.y + this.camCfg.height;
+    const behind = (p.tr || this.track).groundY(this.camPos.x, this.camPos.z, p.hint);
     return Math.max(lerp(behind, p.y, 0.45) + this.camCfg.height, behind + 1.5);
   }
 
@@ -315,8 +447,9 @@ export class Race {
     this.camPos.z += (tz - this.camPos.z) * posK;
     this.camPos.y += (this._cameraHeight(p) - this.camPos.y) * (1 - Math.exp(-11 * dt));
     const i = p.hint >= 0 ? p.hint : 0;
-    const back = Math.cos(wrapAngle(p.psi - this.track.yawAt(i))) < 0 ? -1 : 1;
-    const want = p.air || this.track.onRamp[i] ? this.camSlope * 0.96 : this.track.slopeAt(i) * back;
+    const T = p.tr || this.track;
+    const back = Math.cos(wrapAngle(p.psi - T.yawAt(i))) < 0 ? -1 : 1;
+    const want = p.air || p.carry || T.onRamp[i] ? this.camSlope * 0.96 : T.slopeAt(i) * back;
     this.camSlope += (clamp(want, -0.45, 0.45) - this.camSlope) * (1 - Math.exp(-5 * dt));
     this._placeCamera(p, 1);
     // Small rumble while boosting or rolling on the grass.
@@ -331,13 +464,15 @@ export class Race {
   }
 
   _drawKarts() {
-    const t = this.track;
+    if (this.ghost) this.ghost.update(this.phase === 'countdown' ? 0 : this.time, this.camera.position);
+    const tint = this.track.theme.kartTint;
     this.karts.forEach((k, n) => {
+      const t = k.tr || this.track;
       const i = k.hint >= 0 ? k.hint : 0;
-      const ground = k.air ? t.heightAt(i, k._fr || 0, k.lat) : k.y;
+      const ground = k.carry ? k.y - 8 : k.air ? t.heightAt(i, k._fr || 0, k.lat) : k.y;
       // Lean with the bank, as seen from behind or in front.
       const facing = Math.cos(wrapAngle(this.camYaw - t.yawAt(i)));
-      this.sprites[n].update(k, this.camera.position, ground, Math.atan(t.bank[i]) * facing);
+      this.sprites[n].update(k, this.camera.position, ground, Math.atan(t.bank[i]) * facing, tint);
     });
   }
 

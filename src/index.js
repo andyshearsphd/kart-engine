@@ -1,6 +1,7 @@
 export { LowResRenderer } from './renderer.js';
 export { Track } from './track.js';
-export { TrackData } from './trackdata.js';
+export { TrackData, streets } from './trackdata.js';
+export { MoverSystem } from './movers.js';
 export { SURFACES, SURFACE_NAMES, surfaceFromWord } from './surfaces.js';
 export { readGeoFile } from './geofile.js';
 export { importTrack, trackToKml } from './import.js';
@@ -14,3 +15,4 @@ export { Sfx } from './audio.js';
 export { Haptics } from './haptics.js';
 export { canvasTexture, clamp, lerp, wrapAngle, makeRng } from './util.js';
 export * from './items.js';
+export { Ghost, Recorder, Potholes, potholeSpots } from './extras.js';

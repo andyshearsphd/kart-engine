@@ -2,6 +2,8 @@
 // Browsers (and iPhones in particular) only allow audio after a tap, so call unlock()
 // from a click or touch handler. On iPhone the silent switch also mutes web audio.
 
+import { makeSong, VOICES } from './songs.js';
+
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
 // An original 8 bar loop: bright, C major, built from four chords.
@@ -20,6 +22,10 @@ const BPM = 132;
 // Chord tones for the pad, one chord per bar (matches CHORD_ROOTS).
 const CHORD_TYPES = [[0, 4, 7, 11], [0, 4, 7, 10], [0, 3, 7, 10], [0, 4, 7, 11], [0, 4, 7, 11], [0, 4, 7, 10], [0, 3, 7, 10], [0, 4, 7, 14]];
 
+const THEME = { bpm: BPM, roots: CHORD_ROOTS, types: CHORD_TYPES, lead: LEAD, bars: 8, voice: VOICES.brass, swing: 0.14, pad: 1, band: { bass: [0, null, null, 0, null, 12, null, null, 0, null, 7, null, null, 12, null, 5], kick: 'x...x...x...x...', snare: '....x.......x...', hat: 'x.oxx.oxx.oxx.ox', stab: [6, 14] } };
+
+const clampNote = (v) => Math.max(0.78, Math.min(1.3, v));
+
 export class Sfx {
   constructor({ sound = true, music = true } = {}) {
     this.soundOn = sound;
@@ -27,6 +33,9 @@ export class Sfx {
     this.ctx = null;
     this.engine = null;
     this.musicPlaying = false;
+    this.song = THEME;
+    this.hurry = false;
+    this._songs = new Map();
     this._step = 0;
     this._next = 0;
     this._timer = null;
@@ -75,7 +84,8 @@ export class Sfx {
       verb.connect(vg);
       vg.connect(this.musicBus);
       const dly = c.createDelay(1);
-      dly.delayTime.value = (60 / BPM) * 0.75;
+      this._delay = dly;
+      dly.delayTime.value = (60 / this.song.bpm) * 0.75;
       const fb = c.createGain();
       fb.gain.value = 0.28;
       const dlp = c.createBiquadFilter();
@@ -111,6 +121,24 @@ export class Sfx {
   setMusic(on) {
     this.musicOn = on;
     if (this.ctx) this.musicBus.gain.setTargetAtTime(on ? 0.2 : 0, this.ctx.currentTime, 0.05);
+  }
+
+  /**
+   * Change the music. recipe is a song recipe (see songs.js), or null for the main theme.
+   * hurry plays it faster and higher, for the last lap.
+   */
+  setSong(recipe, hurry = false) {
+    let song = THEME;
+    if (recipe && typeof recipe === 'object') {
+      const key = JSON.stringify(recipe);
+      if (!this._songs.has(key)) this._songs.set(key, makeSong(recipe));
+      song = this._songs.get(key);
+    }
+    if (song !== this.song) this._step = 0;
+    this.song = song;
+    this.hurry = hurry;
+    if (this.ctx && this._delay) this._delay.delayTime.value = (60 / (song.bpm * (hurry ? 1.14 : 1))) * 0.75;
+    if (this.ctx && this.musicPlaying) this._next = Math.max(this._next, this.ctx.currentTime + 0.05);
   }
 
   suspend() {
@@ -238,7 +266,9 @@ export class Sfx {
     }
     const frac = Math.min(1.2, Math.abs(kart.spd) / (36 * S));
     const boost = kart.boostT > 0 ? 1 : 0;
-    const f = 44 + frac * 95 + boost * 28;
+    // Light karts buzz, heavy ones rumble.
+    const note = kart.cls === undefined || !kart.cls.mass ? 1 : clampNote(1.18 - (kart.cls.mass - 1) * 0.55);
+    const f = (44 + frac * 95 + boost * 28) * note;
     e.o1.frequency.setTargetAtTime(f, t, 0.05);
     e.o2.frequency.setTargetAtTime(f, t, 0.05);
     e.o3.frequency.setTargetAtTime(f * 0.5, t, 0.05);
@@ -421,6 +451,47 @@ export class Sfx {
       case 'nicehit':
         [988, 1319].forEach((f, i) => this._tone(f, 0.12, 'square', 0.1, null, i * 0.07));
         break;
+      case 'lap':
+        [784, 1047].forEach((f, i) => this._tone(f, 0.14, 'triangle', 0.14, null, i * 0.09));
+        break;
+      case 'lastlap':
+        [784, 988, 1175, 1568, 1175, 1568].forEach((f, i) => this._tone(f, 0.13, 'square', 0.1, null, i * 0.1));
+        break;
+      case 'win':
+        [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => this._tone(f, 0.2, 'triangle', 0.15, null, i * 0.12));
+        break;
+      case 'stomp':
+        this._tone(90, 0.4, 'sine', 0.5 * (arg ?? 1), 28);
+        this._burst(0.35, 500, 60, 0.4 * (arg ?? 1));
+        break;
+      case 'ufo':
+        for (let k = 0; k < 6; k++) this._tone(500 + k * 90, 0.2, 'sine', 0.13, 900 + k * 120, k * 0.12);
+        break;
+      case 'outage':
+        this._tone(420, 1.1, 'sawtooth', 0.16, 40);
+        this._burst(0.12, 4000, 900, 0.24);
+        break;
+      case 'incoming':
+        for (const d of [0, 0.22, 0.44]) this._tone(1250, 0.12, 'square', 0.1, 1700, d);
+        break;
+      case 'bell':
+        for (const [f, v] of [[392, 0.2], [788, 0.1], [1180, 0.05]]) this._tone(f, 1.8, 'sine', v);
+        break;
+      case 'crossing':
+        this._tone(740, 0.14, 'triangle', 0.09);
+        this._tone(1110, 0.14, 'sine', 0.05);
+        break;
+      case 'horn': {
+        // Every racer has a horn of their own: two notes and a voice, picked by number.
+        const n = arg || 0;
+        const base = [220, 262, 294, 330, 349, 392, 440, 494][n % 8] * (n > 7 ? 0.75 : 1);
+        const wave = ['sawtooth', 'square', 'triangle'][n % 3];
+        const second = [1.25, 1.5, 1.335, 0.75, 2][n % 5];
+        this._tone(base, 0.12, wave, 0.13);
+        this._tone(base * second, n % 2 ? 0.26 : 0.14, wave, 0.13, null, 0.13);
+        if (n % 4 === 3) this._tone(base, 0.2, wave, 0.13, null, 0.28);
+        break;
+      }
       case 'finish':
         [523, 659, 784, 1047].forEach((f, i) => this._tone(f, 0.22, 'square', 0.14, null, i * 0.11));
         this._tone(1047, 0.7, 'triangle', 0.14, null, 0.46);
@@ -526,42 +597,40 @@ export class Sfx {
 
   _schedule() {
     if (!this.ctx || !this.musicPlaying) return;
-    const sixteenth = 60 / BPM / 4;
-    const eighth = sixteenth * 2;
     while (this._next < this.ctx.currentTime + 0.35) {
-      const bar = Math.floor(this._step / 16) % 8;
+      const G = this.song;
+      const up = this.hurry ? 1 : 0;
+      const sixteenth = 60 / (G.bpm * (this.hurry ? 1.14 : 1)) / 4;
+      const eighth = sixteenth * 2;
+      const B = G.band;
+      const bar = Math.floor(this._step / 16) % G.bars;
       const s = this._step % 16;
-      const root = CHORD_ROOTS[bar];
-      const t = this._next + (s % 2 ? sixteenth * 0.14 : 0); // light swing
+      const root = G.roots[bar] + up;
+      const t = this._next + (s % 2 ? sixteenth * G.swing : 0);
       // Pad: one soft chord per bar.
-      if (s === 0) {
-        for (const iv of CHORD_TYPES[bar]) {
-          this._voice(root + 12 + iv, t, eighth * 7, { vol: 0.07, cutoff: 900, peak: 1300, atk: 0.25, rel: 0.5, detune: 11, type: 'sawtooth' });
+      if (s === 0 && G.pad) {
+        for (const iv of G.types[bar]) {
+          this._voice(root + 12 + iv, t, eighth * 7, { vol: 0.07 * G.pad, cutoff: 900, peak: 1300, atk: 0.25, rel: 0.5, detune: 11, type: 'sawtooth' });
         }
       }
-      // Bass: round, filtered saw with a funky off-beat pattern.
-      const bassPat = [0, null, null, 0, null, 12, null, null, 0, null, 7, null, null, 12, null, 5];
-      if (bassPat[s] !== null) {
-        this._voice(root - 12 + bassPat[s], t, sixteenth * 1.6, { vol: 0.34, cutoff: 380, peak: 1400, atk: 0.005, rel: 0.05, detune: 3 });
+      if (B.bass[s] !== null) {
+        this._voice(root - 12 + B.bass[s], t, sixteenth * 1.6, { vol: 0.34, cutoff: 380, peak: 1400, atk: 0.005, rel: 0.05, detune: 3 });
       }
-      // Lead: the melody, on every other 16th slot, as a bright pluck with echo.
+      // Lead: the tune, on every other 16th slot, with echo.
       if (s % 2 === 0) {
-        const n = LEAD[bar][s / 2];
-        if (n !== null) {
-          this._voice(n, t, eighth * 1.4, { vol: 0.16, cutoff: 1500, peak: 5200, atk: 0.006, rel: 0.12, detune: 6, sendDelay: 0.6 });
-        }
+        const n = G.lead[bar][s / 2];
+        const v = G.voice;
+        if (n !== null) this._voice(n + up, t, eighth * v.len, { vol: v.vol, cutoff: v.cutoff, peak: v.peak, atk: v.atk, rel: v.rel, detune: v.detune, type: v.type, sendDelay: v.send });
       }
-      // Off-beat stabs on the chord for some drive.
-      if (s === 6 || s === 14) {
-        for (const iv of CHORD_TYPES[bar].slice(1, 4)) {
+      if (B.stab.includes(s)) {
+        for (const iv of G.types[bar].slice(1, 4)) {
           this._voice(root + 24 + iv, t, sixteenth * 1.2, { vol: 0.045, cutoff: 1400, peak: 3600, atk: 0.004, rel: 0.05, detune: 8, type: 'square' });
         }
       }
-      // Drums: four on the floor, backbeat snare, hats with an open hat on the off-beats.
-      if (s % 4 === 0) this._drum(t, 'kick');
-      if (s === 4 || s === 12) this._drum(t, 'snare');
-      if (s % 2 === 0) this._drum(t, s % 4 === 2 ? 'ohat' : 'hat');
-      else if (s % 4 === 3) this._drum(t, 'hat');
+      if (B.kick[s] === 'x') this._drum(t, 'kick');
+      if (B.snare[s] === 'x') this._drum(t, 'snare');
+      if (B.hat[s] === 'o') this._drum(t, 'ohat');
+      else if (B.hat[s] === 'x') this._drum(t, 'hat');
       this._step++;
       this._next += sixteenth;
     }

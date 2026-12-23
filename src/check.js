@@ -53,12 +53,13 @@ export function measureTrack(t) {
 /** Drive the track with eight CPU karts and report what happened. */
 export function robotRace(t, { speedScale = 1.4, laps = 2, maxTime = 400 } = {}) {
   const classes = ['light', 'medium', 'heavy', 'medium', 'light', 'heavy', 'medium', 'light'];
+  const taken = t.branches.map(() => 0);
   const karts = classes.map((cls, k) => {
     const kart = new Kart({ id: `robot${k}`, cls, speedScale });
     const s = t.gridSlot(k);
     kart.place(s.x, s.z, s.yaw, t, s.i);
     kart.log = { walls: 0, wallAt: [], respawns: 0, air: 0, maxAir: 0, lapTimes: [], lapStart: 0, bad: false };
-    kart.driver = new CpuDriver({ skill: 0.9 + k * 0.004, lane: ((k * 0.37) % 1.2) - 0.6, seed: 10 + k });
+    kart.driver = new CpuDriver({ skill: 0.35 + k * 0.08, lane: ((k * 0.37) % 1.2) - 0.6, seed: 10 + k });
     return kart;
   });
   let time = 0;
@@ -67,7 +68,11 @@ export function robotRace(t, { speedScale = 1.4, laps = 2, maxTime = 400 } = {})
     for (const k of karts) {
       if (k.dist >= laps) continue;
       const before = Math.floor(k.dist);
+      const was = k.tr;
+      const slid = k.drifting;
       k.step(DT, k.driver.drive(k, DT, t, karts), t);
+      if (slid && !k.drifting && k.boostT > 0) k.log.boosts = (k.log.boosts || 0) + 1;
+      if (was?.isBranch && k.tr === t && k.lastS > 0 && Math.abs(k.hint - was.i1) < 60) taken[was.index]++;
       if (k.wallHitFlag > 0.24) { k.log.walls++; k.log.wallAt.push(mod(k.dist, 1)); }
       if (k.note === 'land') { k.log.air++; k.log.maxAir = Math.max(k.log.maxAir, k.lastAirT); }
       if (k.note === 'rescue') k.log.respawns++;
@@ -84,6 +89,8 @@ export function robotRace(t, { speedScale = 1.4, laps = 2, maxTime = 400 } = {})
   for (const f of wallSpots) bins[Math.min(19, Math.floor(f * 20))]++;
   const hot = bins.map((n, i) => [n, i / 20]).filter((b) => b[0] >= 8).sort((a, b) => b[0] - a[0]);
   return {
+    taken,
+    drifts: karts.reduce((a, k) => a + (k.log.boosts || 0), 0) / karts.length / laps,
     finished: karts.filter((k) => k.dist >= laps && !k.log.bad).length,
     robots: karts.length,
     lapTime: all.length ? all.reduce((a, b) => a + b, 0) / all.length : null,
@@ -104,6 +111,9 @@ export function checkTrack(def, opts = {}) {
   const measure = measureTrack(t);
   const race = robotRace(t, opts);
   const problems = measure.problems.slice();
+  t.branches.forEach((b, k) => {
+    if (!race.taken[k]) problems.push({ f: b.def.from, text: `No robot kart made it through shortcut ${k + 1}.` });
+  });
   if (race.broken) problems.push({ f: 0, text: 'A robot kart broke the physics here. That is an engine bug, not your drawing.' });
   if (race.finished < race.robots) problems.push({ f: 0, text: `Only ${race.finished} of ${race.robots} robot karts finished.` });
   if (race.respawns > 2) problems.push({ f: 0, text: `Robot karts got stuck or fell off ${race.respawns} times.` });

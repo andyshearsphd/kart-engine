@@ -60,6 +60,7 @@ export class Kart {
     this.itemRollT = 0;
     this.cpuUseT = 0;
     this.coins = 0;
+    this.outT = 0; // slowed by a Power Outage
     this.spinT = 0;
     this.spinAng = 0;
     this.flatT = 0;
@@ -76,6 +77,12 @@ export class Kart {
     this.trick = false;
     this.trickA = 0;
     this.falling = 0; // counts up after driving off an open edge
+    this.tr = null; // the road it is on: the track itself, or one of its branches
+    this.glide = 1; // less than 1 after a big glider ramp: gravity eases off
+    this.chain = 0; // boosts strung together without a gap
+    this.draftT = 0;
+    this.draftWait = 0;
+    this.carry = null; // being moved by something else, like a UFO beam
     this.hillBoost = 0;
     this.surface = 'asphalt';
     this.stallT = 0;
@@ -94,6 +101,7 @@ export class Kart {
   // Put the kart on the grid and set its progress so the start line is dist 0.
   place(x, z, yaw, track, hint = -1) {
     this.reset(x, z, yaw);
+    this.tr = track;
     const pr = track.project(x, z, hint);
     this.hint = pr.i;
     this.lat = pr.lat;
@@ -101,6 +109,26 @@ export class Kart {
     // Grid slots sit behind the line: progress is slightly negative.
     this.dist = pr.s > 0.5 ? pr.s - 1 : pr.s;
     this._sitDown(track, pr);
+  }
+
+  /** Start a boost. A new one before the last has faded adds to it: that is a chain. */
+  boost(t) {
+    if (this.boostT > 0.05) {
+      this.chain++;
+      this.boostT = Math.min(2.8, Math.max(t, this.boostT) + Math.min(t, this.boostT) * 0.6);
+    } else {
+      this.chain = 1;
+      this.boostT = t;
+    }
+  }
+
+  /** Lift the kart and set it down at another lap fraction, moving there over T seconds. */
+  carryTo(track, f, lat, T, height = 9) {
+    const to = track.at(f, lat);
+    this.carry = { t: 0, T, x0: this.x, y0: this.y, z0: this.z, to, height };
+    this._endDrift(true);
+    this.boostT = 0;
+    this.tr = track;
   }
 
   _sitDown(track, pr) {
@@ -113,11 +141,13 @@ export class Kart {
     this.falling = 0;
   }
 
-  respawn(track) {
+  respawn(main) {
+    const track = this.tr || main;
     const pr = track.project(this.x, this.z, this.hint);
     // Never put a kart back on a ramp: step back to the road before it.
-    let i = (pr.i - 4 + track.N) % track.N;
-    for (let k = 0; k < 60 && track.onRamp[i]; k++) i = (i - 1 + track.N) % track.N;
+    const back = (i) => (track.isBranch ? Math.max(0, i) : (i + track.N) % track.N);
+    let i = back(pr.i - 4);
+    for (let k = 0; k < 60 && track.onRamp[i]; k++) i = back(i - 1);
     this.x = track.px[i];
     this.z = track.pz[i];
     this.psi = this.theta = track.yawAt(i);
@@ -144,7 +174,9 @@ export class Kart {
     if (!this.drifting) return;
     const t = this.driftT;
     if (!noBoost) {
-      for (const tier of DRIFT_TIERS) if (t > tier.t) this.boostT = Math.max(this.boostT, tier.boost);
+      let pay = 0;
+      for (const tier of DRIFT_TIERS) if (t > tier.t) pay = tier.boost;
+      if (pay) this.boost(pay);
     }
     this.drifting = false;
     this.driftDir = 0;
@@ -153,7 +185,39 @@ export class Kart {
   }
 
   /** input = { steer: -1..1 (positive is right), gas, brake, drift } */
-  step(dt, inp, track) {
+  step(dt, inp, main) {
+    if (this.carry) {
+      const c = this.carry;
+      c.t += dt;
+      const u = clamp(c.t / c.T, 0, 1);
+      const w = u * u * (3 - 2 * u);
+      this.x = c.x0 + (c.to.x - c.x0) * w;
+      this.z = c.z0 + (c.to.z - c.z0) * w;
+      this.y = c.y0 + (c.to.y - c.y0) * w + Math.sin(Math.PI * Math.min(1, u * 1.02)) * c.height;
+      this.psi = this.theta = this.psi + wrapAngle(c.to.yaw - this.psi) * Math.min(1, dt * 4);
+      this.trickA = (c.t * 5) % TAU;
+      if (u >= 1) {
+        const d = this.dist;
+        const s0 = this.lastS;
+        const keep = { item: this.item, itemCount: this.itemCount, coins: this.coins };
+        this.carry = null;
+        this.tr = main;
+        this.hint = c.to.i;
+        const p = main.project(this.x, this.z, this.hint);
+        let ds = p.s - s0;
+        if (ds > 0.5) ds -= 1;
+        else if (ds < -0.5) ds += 1;
+        this.dist = d + ds;
+        this.lastS = p.s;
+        this.lat = p.lat;
+        Object.assign(this, keep);
+        this._sitDown(main, p);
+        this.spd = this.cls.max * this.S * 0.5;
+        this.invulnT = Math.max(this.invulnT, 1);
+      }
+      return;
+    }
+    let track = this.tr || main;
     const c = this.cls;
     const live = !this.frozen;
     // Spun out: no control, speed bleeds off, and the kart turns round and round.
@@ -179,7 +243,7 @@ export class Kart {
       this.z += -Math.cos(this.theta) * this.spd * dt;
       this.spd *= Math.exp(-1.5 * dt);
       if (this.falling > 0.9) {
-        this.respawn(track);
+        this.respawn(main);
         this.invulnT = Math.max(this.invulnT, 1.6);
         this.rescues++;
         this.note = 'rescue';
@@ -264,12 +328,15 @@ export class Kart {
     const hillWant = this.air ? this.hillBoost : clamp(-rise * 1.6, -0.2, 0.3);
     this.hillBoost += (hillWant - this.hillBoost) * Math.min(1, dt * (hillWant > this.hillBoost ? 4 : 0.9));
     if (!this.air && live) this.spd -= clamp(rise, -0.4, 0.4) * GRAVITY * 0.5 * dt;
-    let maxS = c.max * S * this.speedMul * coinMul * (1 + this.hillBoost) * (this.offroad ? 1 : surf.max);
+    let maxS = c.max * S * this.speedMul * coinMul * (this.outT > 0 ? 0.76 : 1) * (1 + this.hillBoost) * (this.offroad ? 1 : surf.max);
     if (this.flatT > 0) maxS *= 0.45;
-    if (this.boostT > 0) maxS = c.max * S * this.speedMul * coinMul * (1 + Math.max(0, this.hillBoost)) * 1.38 * (this.offroad ? 0.85 : 1);
+    if (this.boostT > 0) maxS = c.max * S * this.speedMul * coinMul * (this.outT > 0 ? 0.76 : 1) * (1 + Math.max(0, this.hillBoost)) * 1.38 * (this.offroad ? 0.85 : 1);
     else if (this.offroad) maxS *= 0.55;
     const boosting = this.boostT > 0;
-    if (this.boostT > 0) this.boostT = Math.max(0, this.boostT - dt);
+    if (this.boostT > 0) {
+      this.boostT = Math.max(0, this.boostT - dt);
+      if (this.boostT === 0) this.chain = 0;
+    }
 
     if (this.air) {
       // Wheels off the ground: keep the speed you left with.
@@ -288,16 +355,18 @@ export class Kart {
     }
     if (this.spd > maxS && !this.air) this.spd = Math.max(maxS, this.spd - 22 * S * dt);
 
-    // Move.
-    this.x += (-Math.sin(this.theta) * this.spd + this.kx) * dt;
-    this.z += (-Math.cos(this.theta) * this.spd + this.kz) * dt;
+    // Move. Belts, currents and wind carry the kart along.
+    const pa = track.pushA[this.hint] * (this.air ? 0.5 : 1);
+    const ps = track.pushS[this.hint] * (this.air ? 0.5 : 1);
+    this.x += (-Math.sin(this.theta) * this.spd + this.kx + track.tx[this.hint] * pa + track.nx[this.hint] * ps) * dt;
+    this.z += (-Math.cos(this.theta) * this.spd + this.kz + track.tz[this.hint] * pa + track.nz[this.hint] * ps) * dt;
     const kd = Math.exp(-6 * dt);
     this.kx *= kd;
     this.kz *= kd;
 
     // Walls and off-road, from the new position.
-    const pr = track.project(this.x, this.z, this.hint);
-    this.hint = pr.i;
+    const pr = main.locate(this);
+    track = this.tr;
     const lim = track.wallAt(pr.i) - 0.9;
     if (Math.abs(pr.lat) > lim && track.open[pr.i]) {
       if (!this.air || this.ghostY < track.heightAt(pr.i, pr.fr, pr.lat)) {
@@ -357,14 +426,14 @@ export class Kart {
     const yawT = track.yawAt(p.i);
     const rel = wrapAngle(this.theta - yawT);
     const roadV = this.spd * (track.slopeAt(p.i, p.fr) * Math.cos(rel) - track.bank[p.i] * Math.sin(rel));
-    this.ghostV -= GRAVITY * dt;
+    this.ghostV -= GRAVITY * (this.air && this.ghostV < 6 ? this.glide : 1) * dt;
     this.ghostY += this.ghostV * dt;
     if (this.ghostY <= g) {
       if (this.air) {
         this.air = false;
         this.lastAirT = this.airT;
         this.landTrick = this.trick && this.airT > 0.25;
-        if (this.landTrick) this.boostT = Math.max(this.boostT, 0.8);
+        if (this.landTrick) this.boost(0.8);
         this.trick = false;
         this.trickA = 0;
         this.note = 'land';
@@ -381,6 +450,8 @@ export class Kart {
       this.y = this.ghostY;
       if (this.drifting) this._endDrift();
       this.note = 'takeoff';
+      this.glide = 1;
+      for (const r of track.ramps || []) if (r.glide !== undefined && r.glide < 1 && Math.abs(this.hint - r.end) < 8) this.glide = r.glide;
     } else {
       this.y = g;
     }

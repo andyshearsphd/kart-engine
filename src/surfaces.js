@@ -14,6 +14,11 @@ export const SURFACES = {
   sand: { grip: 0.45, max: 0.8, accel: 0.75, drift: 1.05, rough: 0.03, dust: [0.95, 0.85, 0.6], lines: false, curb: false, base: '#f0d48a' },
   mud: { grip: 0.34, max: 0.74, accel: 0.65, drift: 1.1, rough: 0.05, dust: [0.42, 0.28, 0.17], lines: false, curb: false, base: '#6e4a2e' },
   ice: { grip: 0.12, max: 1.03, accel: 0.6, drift: 1.2, rough: 0, dust: [0.9, 0.97, 1], lines: false, curb: true, base: '#cdeefb' },
+  turf: { grip: 0.85, max: 0.99, accel: 0.97, drift: 1.2, rough: 0.012, dust: [0.45, 0.8, 0.4], lines: false, curb: false, base: '#5cc45a' },
+  belt: { grip: 0.95, max: 1, accel: 1, drift: 1, rough: 0.012, dust: null, lines: false, curb: false, base: '#4b5162' },
+  metal: { grip: 0.8, max: 1.02, accel: 1, drift: 1.1, rough: 0.015, dust: null, lines: false, curb: false, base: '#8b95a8' },
+  tile: { grip: 0.8, max: 1, accel: 1, drift: 1.15, rough: 0, dust: null, lines: false, curb: false, base: '#e8e0cf' },
+  rubble: { grip: 0.6, max: 0.93, accel: 0.9, drift: 1.1, rough: 0.05, dust: [0.75, 0.72, 0.68], lines: false, curb: false, base: '#a39a8e' },
   water: { grip: 0.7, max: 0.72, accel: 0.7, drift: 1, rough: 0.03, dust: [0.75, 0.92, 1], lines: false, curb: false, base: '#4fb4ea' },
 };
 
@@ -29,6 +34,10 @@ const ALIASES = {
   sand: ['beach'],
   mud: ['muddy'],
   ice: ['icy', 'snow', 'snowy'],
+  belt: ['conveyor', 'conveyor belt'],
+  metal: ['steel', 'iron', 'grate'],
+  tile: ['tiles', 'floor', 'marble'],
+  rubble: ['debris', 'ruins'],
   water: ['shallows', 'creek', 'puddle', 'stream'],
 };
 

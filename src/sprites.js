@@ -109,7 +109,7 @@ export class KartSprite {
   }
 
   /** groundY is the road height under the kart, for the shadow. roll tilts it on banked road. */
-  update(kart, camPos, groundY = 0, roll = 0) {
+  update(kart, camPos, groundY = 0, roll = 0, tint = null) {
     const a = this.atlas;
     const dx = kart.x - camPos.x;
     const dz = kart.z - camPos.z;
@@ -121,12 +121,15 @@ export class KartSprite {
     const row = Math.floor(f / a.cols);
     this.tex.offset.set(col / a.cols, 1 - (row + 1) / a.rows);
     const flat = kart.flatT > 0 ? 0.42 : 1;
-    this.mesh.scale.set(flat < 1 ? 1.25 : 1, flat, 1);
-    this.mesh.position.set(kart.x, kart.y + kart.hopY + this.yOff - (1 - flat) * VIEW_HALF * 0.78, kart.z);
+    const big = (this.size ?? 1) * (kart.outT > 0 ? 0.82 : 1);
+    this.mesh.scale.set((flat < 1 ? 1.25 : 1) * big, flat * big, 1);
+    this.mesh.position.set(kart.x, kart.y + kart.hopY + this.yOff * big - (1 - flat) * VIEW_HALF * 0.78, kart.z);
     // Blink while recovering from a hit, gold while the Golden Hippo is active.
     const blink = kart.invulnT > 0 && !(kart.goldenT > 0) && Math.floor(performance.now() / 70) % 2 === 0;
     this.mesh.visible = !blink;
-    this.mesh.material.color.set(kart.goldenT > 0 ? 0xffe27a : 0xffffff);
+    this.mesh.material.color.set(kart.goldenT > 0 ? 0xffe27a : tint ?? 0xffffff);
+    if (kart.outT > 0) this.mesh.material.color.multiplyScalar(0.55);
+    if (this.ghost) { this.mesh.material.opacity = 0.45; this.mesh.material.color.set(0xbfe4ff); }
     this.mesh.rotation.y = Math.atan2(camPos.x - kart.x, camPos.z - kart.z);
     this.mesh.rotation.z = kart.air ? 0 : roll;
     this.shadow.visible = !(kart.falling > 0);

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- **Shortcuts and forks.** `branches` on a track: a second road with its own width, height, surface, ramps and laps. Karts, items, shots and CPUs all follow whichever road they are on (`track.locate`, `kart.tr`).
+- **Moving things.** `src/movers.js`: traffic, trains, animals, presses, wrecking balls and flying saucers from a `movers` list. The game supplies the models.
+- **CPU drivers rewritten.** They slide for boosts, take shortcuts, dodge hazards and moving things, and wait for trains. Catch-up changes how well they drive (`pace`), never their top speed, and fades out over the last fifth of the race.
+- **Driving.** Chained boosts, slipstream, glider ramps, moving floors and wind (`push`).
+- **Race rules.** Ghost and recorder, pothole filling, bosses with their own gear, entries with `rival`, `skill` and `scale`.
+- **Track looks.** Time of day tint, stars, particles, lakes and rivers, roofs, hidden road, lap-by-lap changes (`byLap`, `lapGroup`), rail and glass walls.
+- **Four new items:** Sewer Bill, Power Outage, Scratch-Off, Orange Barrels.
+- **Music.** `src/songs.js` turns a short recipe into a song, with a faster last lap. Engine note depends on kart weight. New sounds.
+- New surfaces: turf, belt, metal, tile, rubble. `streets()` makes city blocks with rounded corners.
+
 ## 0.4.0
 
 - **Height.** Tracks have hills, ramps, banked corners, bridges and open edges. Karts speed up downhill, leave the ground when the road drops away, land, and are put back if they drive off an open edge.
