@@ -68,7 +68,17 @@ export class MoverSystem {
       this.list.push({ ...base, obj: g, kind: 'still', x: p.x, y: p.y + (d.lift ?? 0), z: p.z, yaw: p.yaw + (d.turn ?? 0) });
     } else if (d.type === 'beat') {
       const p = this.track.at(d.at, (d.lat ?? 0) * this.track.hw[this.track.at(d.at).i]);
-      this.list.push({ ...base, obj: make(0), kind: 'beat', p, x: p.x, z: p.z, y: p.y, yaw: p.yaw });
+      const m = { ...base, obj: make(0), kind: 'beat', p, x: p.x, z: p.z, y: p.y, yaw: p.yaw };
+      if ((d.anim ?? 'stomp') === 'stomp') {
+        // A shadow that darkens as it is about to come down, so it never lands without warning.
+        const T = this.THREE;
+        const g = new T.PlaneGeometry(m.r * 2, (m.r + m.hl) * 2);
+        g.rotateX(-Math.PI / 2);
+        m.shade = new T.Mesh(g, new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        this.track.pose(m.shade, p.i, (d.lat ?? 0) * this.track.hw[p.i], 0.14);
+        this.race.scene.add(m.shade);
+      }
+      this.list.push(m);
     } else if (d.type === 'ufo') {
       this.list.push({ ...base, r: d.r ?? 4, hit: null, obj: make(0), kind: 'ufo', s: (d.from ?? 0.5) * this.track.length, latF: 0, speed: d.speed ?? 16, cool: 3, dir: 1 });
     }
@@ -236,6 +246,7 @@ export class MoverSystem {
         if (Math.hypot(k.x - m.x, k.z - m.z) < 70) this.race.events.push({ type: 'stomp', near: 1 - Math.hypot(k.x - m.x, k.z - m.z) / 70 });
       }
       if (u < 0.5) m.down = false;
+      if (m.shade) m.shade.material.opacity = u < 0.5 ? 0.12 + 0.5 * (u / 0.5) ** 2 : u < 0.74 ? 0.62 : 0.12;
     }
   }
 

@@ -317,7 +317,7 @@ export class TrackData {
             if (!b.live) continue;
             const end = b.nearEnd(p.i);
             if (end < 0) continue;
-            const q = b.project(o.x, o.z, end ? b.N - 1 - b.tail : b.head);
+            const q = b.project(o.x, o.z);
             if (q.i < 1 || q.i > b.N - 2) continue;
             const ql = Math.abs(q.lat);
             if (ql < b.hw[q.i] + b.curbW || (over && ql < b.wallAt(q.i) - margin)) { tr = b; p = q; break; }
@@ -326,7 +326,7 @@ export class TrackData {
       } else if (p.i < tr.head + 12 || p.i > tr.N - tr.tail - 12) {
         const q = this.project(o.x, o.z, tr.mainIndex(p.i));
         const ql = Math.abs(q.lat);
-        if (ql < this.hw[q.i] * 0.98 || (Math.abs(p.lat) > tr.wallAt(p.i) - margin && ql < this.wallAt(q.i) - margin)) { tr = this; p = q; }
+        if (ql < this.hw[q.i] * 0.98 || (Math.abs(p.lat) > tr.wallAt(p.i) - margin && ql < this.wallAt(q.i) + 1.5)) { tr = this; p = q; }
       }
     }
     o.tr = tr;

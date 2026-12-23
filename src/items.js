@@ -692,13 +692,16 @@ export class ItemSystem {
       const lead = this.race.ranking()[0];
       shot.target = lead === owner ? null : lead;
       shot.lift = 0;
-      if (lead.isPlayer) this.race.events.push({ type: 'incoming' });
+      if (lead.isPlayer) this.race.events.push({ type: 'incoming', item: 'bill' });
     }
     if (type !== 'jar') {
       // Aim at the kart one place ahead. In first place it just runs down the road.
       const rank = this.race.ranking();
       const idx = rank.indexOf(owner);
-      if (type === 'notice') shot.target = idx > 0 ? rank[idx - 1] : null;
+      if (type === 'notice') {
+        shot.target = idx > 0 ? rank[idx - 1] : null;
+        if (shot.target?.isPlayer) this.race.events.push({ type: 'incoming', item: 'notice' });
+      }
       const pr = road.project(x, z, owner.hint);
       shot.i = pr.i;
       shot.lat = pr.lat;

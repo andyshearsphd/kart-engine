@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- Fixed: a kart hugging the wall right where a shortcut begins or ends could slip past the wall for a moment. Checked with 14 deliberately bad drivers on every track.
+- Presses and boots cast a shadow that darkens before they land.
+- An Eviction Notice or Sewer Bill headed for the player sends an `incoming` event.
+
 ## 0.10.0
 
 - **Importer:** a second line named `shortcut`, `alley`, `fork` or `cut through` becomes a branch. Tracks with branches write them back out to KML.
